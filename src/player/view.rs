@@ -586,6 +586,11 @@ pub(crate) fn mini_player_radius() -> Rems {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::add(&crate::perf::VIEW_RENDERS, 1);
+        // scroll-mini (fork feature): the floating player came or went under a
+        // still pointer, so the hover it last saw is stale
+        if self.mini && crate::ui::scroll_mini::take_hover_reset() {
+            self.hovering = false;
+        }
         let p = pal(cx);
         let pl = self.player.read(cx);
         let mini = self.mini;

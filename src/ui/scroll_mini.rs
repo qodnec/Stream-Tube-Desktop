@@ -19,6 +19,13 @@ thread_local! {
     static DISMISSED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// scrolls the watch page on screen back to the top (see `register_page`)
     static BACK: RefCell<Option<Rc<dyn Fn(&mut App)>>> = const { RefCell::new(None) };
+    /// the floating player just appeared or went: the mini view's hover is stale
+    static HOVER_RESET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Taken by the mini player view as it renders (see `HOVER_RESET`).
+pub(crate) fn take_hover_reset() -> bool {
+    HOVER_RESET.with(|h| h.replace(false))
 }
 
 /// Show/hide decision from where the player slot is relative to the top of the
@@ -56,6 +63,9 @@ pub(crate) fn update(watch_video: bool, window: &Window, cx: &App) -> bool {
             _ => false,
         }
     };
+    if now != was {
+        HOVER_RESET.with(|h| h.set(true));
+    }
     FLOATING.with(|f| f.set(now));
     now
 }
