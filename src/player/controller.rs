@@ -1658,6 +1658,22 @@ impl Player {
         for (name, value) in super::hdr_macos::mpv_options(on, self.hdr.headroom) {
             mpv.set(name, &value);
         }
+        if let Some(info) = &self.streams {
+            let is_short = self.video.as_ref().is_some_and(|v| v.is_short) && !info.is_live;
+            let st = self.hdr_situation(info, is_short);
+            let chosen = match selection {
+                Some(streams::PlaybackStream::Adaptive(Some(v), _)) => format!("{} {}p {:?}", v.codecs, v.height, v.dynamic_range),
+                Some(streams::PlaybackStream::Adaptive(None, _)) => "audio only".into(),
+                Some(streams::PlaybackStream::Muxed(_)) => "muxed".into(),
+                Some(streams::PlaybackStream::Hls(_)) => "HLS".into(),
+                None => "none".into(),
+            };
+            eprintln!(
+                "[hdr] output {on}: enabled {} headroom {} gl {} pip {} audio_only {} short {} live {} hls_only {} offers {} supported {} recovering {} -> {chosen}",
+                st.enabled, st.headroom, st.gl_path, st.in_pip, st.audio_only, st.is_short, st.is_live, st.hls_only, st.offers_hdr,
+                super::hdr_macos::supported(), self.recovering_picture,
+            );
+        }
         super::mpv::gl_macos::HDR_OUTPUT.store(on, std::sync::atomic::Ordering::Relaxed);
         self.hdr.active = on;
     }

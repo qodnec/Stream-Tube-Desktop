@@ -839,3 +839,17 @@ mod tests {
         }
     }
 }
+
+// mac-hdr (fork feature)
+#[cfg(test)]
+mod hdr_tests {
+    use super::*;
+
+    #[test]
+    fn hdr_surface_can_be_made() {
+        let mut gl = GlRenderer::new().expect("GL context");
+        gl.target(64, 36).expect("target");
+        let frame = gl.convert_hdr().expect("HDR surface");
+        assert_eq!(unsafe { CVPixelBufferGetPixelFormatType(frame.raw()) }, PIXEL_FORMAT_RGBA_HALF);
+    }
+}
