@@ -1647,6 +1647,11 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
 /// page). From the picture-in-picture window, that window closes and the main
 /// window comes forward with the page.
 fn return_to_player(player: &Entity<Player>, window: &mut Window, cx: &mut App) {
+    // scroll-mini (fork feature): the floating player scrolls back up to the video
+    if crate::ui::scroll_mini::back_to_video(cx) {
+        window.refresh();
+        return;
+    }
     let Some(v) = player.read(cx).video.clone() else { return };
     let route = if v.is_short && !store::settings_snapshot().shorts_in_player {
         Route::Shorts(Some(v.id))

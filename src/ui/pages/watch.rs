@@ -2109,6 +2109,7 @@ impl Render for WatchPage {
         let ui = *cx.global::<UiState>();
         let settings = store::settings_snapshot();
         let theater = settings.theater_mode;
+        crate::ui::scroll_mini::register_page(&self.scroll, cx.entity().downgrade()); // scroll-mini (fork feature)
         // infinite scroll: comments, then related
         if near_bottom(&self.scroll, 600.0) {
             // folded comments don't load more: Up Next is what's at the bottom then

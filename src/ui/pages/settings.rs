@@ -892,6 +892,13 @@ impl SettingsPage {
                 switch("auto-pip", s.auto_pip, |s, v| s.auto_pip = v, cx),
                 cx,
             ))
+            // scroll-mini (fork feature)
+            .child(row(
+                "Floating player when scrolling",
+                "Keep the video in a small player in the corner when you scroll down past it, for example to read comments",
+                switch("scroll-mini", s.scroll_miniplayer, |s, v| s.scroll_miniplayer = v, cx),
+                cx,
+            ))
             .child(row("Show video title in player", "Display the title in the upper-left corner of the player", switch("spt", s.show_player_title, |s, v| s.show_player_title = v, cx), cx))
             .child(row(
                 "Default quality",
