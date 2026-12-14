@@ -435,10 +435,7 @@ fn hls_variants(video_id: &str, master_url: &str, vod: bool) -> Result<(Vec<Stre
         crate::player::proxy::remember_vod_playlist(master_url, text.as_str().into());
     }
     crate::player::shorts_preload::remember_master(video_id, master_url, &text);
-    let attr = |l: &str, k: &str| -> Option<String> {
-        let rest = l.split(&format!("{k}=")).nth(1)?;
-        Some(if let Some(q) = rest.strip_prefix('"') { q.split('"').next()?.to_string() } else { rest.split(',').next()?.to_string() })
-    };
+    use crate::player::proxy::hls_attr as attr;
     let mut out: Vec<StreamFormat> = Vec::new();
     let mut audio: Vec<StreamFormat> = Vec::new();
     let mut hls_orig_lang: Option<String> = None;
@@ -479,21 +476,13 @@ fn hls_variants(video_id: &str, master_url: &str, vod: bool) -> Result<(Vec<Stre
         let bitrate = attr(l, "BANDWIDTH").and_then(|b| b.parse().ok()).unwrap_or(0);
         let class = quality_class(w, h);
         let codecs = attr(l, "CODECS").unwrap_or_default();
-        // one entry per quality: keep SDR over HDR, then the higher-bitrate variant
-        if let Some(e) = out.iter_mut().find(|e| quality_class(e.width, e.height) == class && e.fps == fps) {
-            let key = |c: &str, b: u64| (!is_hdr_codecs(c), b);
-            if key(&codecs, bitrate) > key(&e.codecs, e.bitrate) {
-                e.bitrate = bitrate;
-                e.url = url.trim().to_string();
-                e.codecs = codecs;
-            }
-            continue;
-        }
+        let dynamic_range = hls_dynamic_range(attr(l, "VIDEO-RANGE").as_deref(), &codecs);
         out.push(StreamFormat {
             itag: 0,
             url: url.trim().to_string(),
             mime: "application/vnd.apple.mpegurl".into(),
             codecs,
+            dynamic_range,
             bitrate,
             width: w,
             height: h,
@@ -819,6 +808,13 @@ fn parse_format(f: &Value) -> Option<StreamFormat> {
         None => (mime_full.to_string(), String::new()),
     };
     let is_audio = mime.starts_with("audio");
+    let transfer = f.pointer("/colorInfo/transferCharacteristics").and_then(Value::as_str)
+        .and_then(|value| value.strip_prefix("COLOR_TRANSFER_CHARACTERISTICS_").or_else(|| value.strip_prefix("COLOR_TRANSFER_")));
+    let dynamic_range = match transfer {
+        Some("SMPTEST2084" | "SMPTE2084" | "ARIB_STD_B67") => DynamicRange::Hdr,
+        Some("BT709" | "SRGB" | "BT2020_10" | "BT2020_12") => DynamicRange::Sdr,
+        _ => codec_dynamic_range(&codecs),
+    };
     Some(StreamFormat {
         itag: f.get("itag").and_then(Value::as_u64).unwrap_or(0) as u32,
         url,
@@ -837,6 +833,7 @@ fn parse_format(f: &Value) -> Option<StreamFormat> {
         is_muxed: false,
         mime,
         codecs,
+        dynamic_range,
     })
 }
 
@@ -1324,11 +1321,17 @@ fn ytdlp_inventory(video_id: &str, out: &std::process::Output) -> Result<StreamI
             continue;
         }
         let height = f.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let dynamic_range = match f.get("dynamic_range").and_then(Value::as_str) {
+            Some("HDR10" | "HDR10+" | "HLG" | "HDR") => DynamicRange::Hdr,
+            Some("SDR") => DynamicRange::Sdr,
+            _ => codec_dynamic_range(&vcodec),
+        };
         let sf = StreamFormat {
             itag: s(f, "/format_id").and_then(|x| x.split('-').next().and_then(|n| n.parse().ok())).unwrap_or(0),
             url,
             mime: format!("{}/{}", if vcodec == "none" { "audio" } else { "video" }, s(f, "/ext").unwrap_or_default()),
             codecs: if vcodec == "none" { acodec.clone() } else { vcodec.clone() },
+            dynamic_range,
             bitrate: (f.get("tbr").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0) as u64,
             width: f.get("width").and_then(Value::as_u64).unwrap_or(0) as u32,
             height,
@@ -1442,13 +1445,58 @@ fn has_video_codec(info: &StreamInfo, codec: &str) -> bool {
     }
 }
 
-/// Whether a codecs string (one codec or an HLS `CODECS` list) is HDR video:
-/// VP9 profile 2 or 10-bit AV1. These look washed out here because the software
-/// render path converts them to RGB without tone mapping, so SDR is preferred.
+/// A conservative hint for the software renderer when colour metadata is missing.
 pub fn is_hdr_codecs(codecs: &str) -> bool {
     codecs.to_lowercase().split(',').map(str::trim).any(|c| {
         c.starts_with("vp9.2") || c.starts_with("vp09.02") || (c.starts_with("av01") && c.split('.').nth(3) == Some("10"))
     })
+}
+
+fn codec_dynamic_range(codecs: &str) -> DynamicRange {
+    let transfer = codecs.split(',').map(str::trim).find_map(|codec| {
+        let mut fields = codec.split('.');
+        match fields.next()? {
+            "vp09" => fields.nth(5),
+            "av01" => fields.nth(6),
+            _ => None,
+        }
+    });
+    match transfer {
+        Some("16" | "18") => DynamicRange::Hdr,
+        Some("01" | "06" | "13" | "14" | "15") => DynamicRange::Sdr,
+        _ => DynamicRange::Unknown,
+    }
+}
+
+pub(crate) fn hls_dynamic_range(range: Option<&str>, codecs: &str) -> DynamicRange {
+    match range {
+        Some("PQ" | "HLG") => DynamicRange::Hdr,
+        Some("SDR") => DynamicRange::Sdr,
+        _ => codec_dynamic_range(codecs),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoPreference {
+    Standard,
+    Sdr,
+    Hdr,
+    Compatible,
+}
+
+impl VideoPreference {
+    pub(crate) fn matches_range(self, range: DynamicRange, codecs: &str) -> bool {
+        match (self, range) {
+            (Self::Hdr, _) => range == DynamicRange::Hdr,
+            (_, DynamicRange::Unknown) => !is_hdr_codecs(codecs),
+            (_, _) => range == DynamicRange::Sdr,
+        }
+    }
+
+    pub(crate) fn range_rank(self, range: DynamicRange, codecs: &str, quality: u32) -> (bool, u32, bool) {
+        let matched = self.matches_range(range, codecs);
+        (matches!(self, Self::Hdr | Self::Sdr) && matched, quality, matched)
+    }
 }
 
 pub fn pick_formats<'a>(
@@ -1456,6 +1504,16 @@ pub fn pick_formats<'a>(
     max_height: u32,
     codec_pref: &str,
     audio_lang: Option<&str>,
+) -> (Option<&'a StreamFormat>, Option<&'a StreamFormat>) {
+    pick_formats_with_preference(info, max_height, codec_pref, audio_lang, VideoPreference::Standard)
+}
+
+fn pick_formats_with_preference<'a>(
+    info: &'a StreamInfo,
+    max_height: u32,
+    codec_pref: &str,
+    audio_lang: Option<&str>,
+    preference: VideoPreference,
 ) -> (Option<&'a StreamFormat>, Option<&'a StreamFormat>) {
     let codec_rank = |f: &StreamFormat| -> u32 {
         let c = f.codecs.to_lowercase();
@@ -1467,7 +1525,7 @@ pub fn pick_formats<'a>(
             _ => 0,
         }
     };
-    let sdr = |f: &StreamFormat| -> u8 { (!is_hdr_codecs(&f.codecs)) as u8 };
+    let key = |f: &StreamFormat| preference.range_rank(f.dynamic_range, &f.codecs, fmt_class(f));
     let st = crate::store::settings_snapshot();
     // "Enhanced bitrate": the highest-bitrate stream at the chosen resolution, whatever its codec
     let enhanced = st.enhanced_bitrate;
@@ -1475,8 +1533,8 @@ pub fn pick_formats<'a>(
         .video
         .iter()
         .filter(|f| max_height == 0 || fmt_class(f) <= max_height)
-        .max_by_key(|f| if enhanced { (fmt_class(f), sdr(f), f.fps, f.bitrate as u32 / 1000, codec_rank(f)) } else { (fmt_class(f), sdr(f), f.fps, codec_rank(f), f.bitrate as u32 / 1000) })
-        .or_else(|| info.video.iter().min_by_key(|f| fmt_class(f)));
+        .max_by_key(|f| if enhanced { (key(f), f.fps, f.bitrate as u32 / 1000, codec_rank(f)) } else { (key(f), f.fps, codec_rank(f), f.bitrate as u32 / 1000) })
+        .or_else(|| info.video.iter().min_by_key(|f| (fmt_class(f), !preference.matches_range(f.dynamic_range, &f.codecs))));
     let audio = {
         let mut cands: Vec<&StreamFormat> = info.audio.iter().collect();
         if let Some(lang) = audio_lang {
@@ -1514,18 +1572,20 @@ pub fn playback_stream<'a>(
     codec: &str,
     language: Option<&str>,
     audio_only: bool,
-    prefer_avc: bool,
+    preference: VideoPreference,
 ) -> Option<PlaybackStream<'a>> {
     if info.hls_only || info.is_live || (info.video.is_empty() && info.muxed.is_empty()) {
         return info.hls_url.as_deref().map(PlaybackStream::Hls);
     }
-    let (video, audio) = pick_formats(info, quality, codec, language);
+    let (video, audio) = pick_formats_with_preference(info, quality, codec, language, preference);
     let best_variant = |formats: &'a [StreamFormat]| {
         formats.iter()
             .filter(|f| quality == 0 || fmt_class(f) <= quality)
-            .max_by_key(|f| (prefer_avc && is_avc(&f.codecs), fmt_class(f), f.fps, f.bitrate))
+            .max_by_key(|f| {
+                (preference == VideoPreference::Compatible && is_avc(&f.codecs), preference.range_rank(f.dynamic_range, &f.codecs, fmt_class(f)), f.fps, f.bitrate)
+            })
     };
-    let video = if prefer_avc { best_variant(&info.video).or(video) } else { video };
+    let video = if preference == VideoPreference::Compatible { best_variant(&info.video).or(video) } else { video };
     let video = video.filter(|_| !audio_only);
     if video.is_none() && (!audio_only || audio.is_none()) {
         // Some responses have separate audio and muxed video, with no video-only track.
@@ -1640,7 +1700,7 @@ mod tests {
         show("get_streams", &r);
         if let Ok(i) = &r {
             for q in [0, 1080, 720] {
-                let p = playback_stream(i, q, "vp9", None, false, false);
+                let p = playback_stream(i, q, "vp9", None, false, VideoPreference::Standard);
                 println!("q={q} -> {}", match p {
                     Some(PlaybackStream::Hls(_)) => "Hls".to_string(),
                     Some(PlaybackStream::Muxed(m)) => format!("Muxed itag {}", m.itag),
@@ -1715,6 +1775,42 @@ mod tests {
         });
         let (video, _) = pick_formats(&info, 1080, "av1", None);
         assert_eq!(video.unwrap().codecs, "av01.0.08M.08");
+    }
+
+    #[test]
+    fn transfer_metadata_distinguishes_hdr_from_ten_bit_sdr() {
+        let parse = |transfer: &str| {
+            parse_format(&json!({
+                "url": "https://example.com/video",
+                "mimeType": "video/webm; codecs=\"vp09.02.51.10\"",
+                "colorInfo": { "transferCharacteristics": transfer },
+            })).unwrap().dynamic_range
+        };
+        assert_eq!(parse("COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"), DynamicRange::Hdr);
+        assert_eq!(parse("COLOR_TRANSFER_CHARACTERISTICS_ARIB_STD_B67"), DynamicRange::Hdr);
+        assert_eq!(parse("COLOR_TRANSFER_CHARACTERISTICS_BT709"), DynamicRange::Sdr);
+        assert_eq!(codec_dynamic_range("av01.0.08M.10.0.110.09.16.09.0"), DynamicRange::Hdr);
+        assert_eq!(codec_dynamic_range("vp09.02.51.10.01.09.18.09.00"), DynamicRange::Hdr);
+        assert_eq!(codec_dynamic_range("av01.0.08M.10"), DynamicRange::Unknown);
+    }
+
+    #[test]
+    fn adaptive_hdr_preference_respects_quality_and_falls_back_to_sdr() {
+        let video = |height, dynamic_range| StreamFormat { height, dynamic_range, ..Default::default() };
+        let info = StreamInfo {
+            video: vec![video(720, DynamicRange::Sdr), video(1080, DynamicRange::Sdr), video(1080, DynamicRange::Hdr), video(2160, DynamicRange::Hdr)],
+            ..Default::default()
+        };
+        let select = |limit, mode| {
+            match playback_stream(&info, limit, "av1", None, false, mode).unwrap() {
+                PlaybackStream::Adaptive(Some(format), _) => (format.height, format.dynamic_range),
+                _ => panic!("expected an adaptive video track"),
+            }
+        };
+        assert_eq!(select(1080, VideoPreference::Standard), (1080, DynamicRange::Sdr));
+        assert_eq!(select(1080, VideoPreference::Hdr), (1080, DynamicRange::Hdr));
+        assert_eq!(select(720, VideoPreference::Hdr), (720, DynamicRange::Sdr));
+        assert_eq!(select(2160, VideoPreference::Sdr), (1080, DynamicRange::Sdr));
     }
 }
 

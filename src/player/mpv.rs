@@ -1190,7 +1190,18 @@ fn spawn_gl_render<E: Fn(MpvEvent) + Send + Sync + 'static>(
             if rc < 0 {
                 continue;
             }
-            let surface = match gl.convert() {
+            // mac-hdr (fork feature): RGhA frames while an HDR stream plays with PQ
+            // output; SDR frames again if that fails
+            let hdr = gl_macos::HDR_OUTPUT.load(Ordering::Relaxed) && !gl_macos::HDR_BROKEN.load(Ordering::Relaxed);
+            let converted = if hdr {
+                gl.convert_hdr().inspect_err(|e| {
+                    eprintln!("[mpv-gl] HDR output unavailable: {e}");
+                    gl_macos::HDR_BROKEN.store(true, Ordering::Relaxed);
+                })
+            } else {
+                gl.convert()
+            };
+            let surface = match converted {
                 Ok(s) => s,
                 Err(e) => {
                     if !warned {

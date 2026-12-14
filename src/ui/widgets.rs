@@ -7,6 +7,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
+pub(crate) fn toggle_indicator(on: bool, active: Hsla, inactive: Hsla) -> Div {
+    div()
+        .flex_none()
+        .relative()
+        .w(px(40.))
+        .h(px(22.))
+        .rounded_full()
+        .bg(if on { active } else { inactive })
+        .child(div().absolute().top(px(3.)).left(if on { px(21.) } else { px(3.) }).size(px(16.)).rounded_full().bg(white()))
+}
+
 pub enum Load<T> {
     Loading,
     Ready(T),

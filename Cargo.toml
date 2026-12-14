@@ -89,6 +89,9 @@ gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 # GPUI core with one fix: a touch pan that starts with a sideways wobble switches
 # to the axis the finger really moves on. See vendor/gpui-pre/PATCHES.md.
 gpui-pre = { path = "vendor/gpui-pre" }
+# GPUI's Metal renderer with HDR (EDR) video output on macOS (mac-hdr fork
+# feature). See vendor/gpui-pre-apple/PATCHES.md.
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # xim-ctext 0.3 with a decoder that handles non-UTF-8 compound text such as
 # Cyrillic, which made typing in some Linux input methods crash the app (#248).
 # See vendor/xim-ctext/Cargo.toml.

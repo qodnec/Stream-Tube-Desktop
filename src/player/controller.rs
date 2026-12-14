@@ -189,6 +189,9 @@ pub struct Player {
     hold_picture: Option<u64>,
     playback_timing: Option<(&'static str, Instant)>,
     recovering_picture: bool,
+    // mac-hdr (fork feature)
+    #[cfg(target_os = "macos")]
+    hdr: super::hdr_macos::HdrState,
     pub channel_id: Option<String>,
     pub audio_track: Option<String>,
     /// "Stats for nerds" overlay
@@ -400,6 +403,8 @@ impl Player {
             hold_picture: None,
             playback_timing: None,
             recovering_picture: false,
+            #[cfg(target_os = "macos")]
+            hdr: Default::default(),
             channel_id: None,
             audio_track: None,
             show_stats: false,
@@ -443,6 +448,8 @@ impl Player {
 
     pub(crate) fn set_in_pip(&mut self, in_pip: bool, cx: &mut Context<Self>) {
         self.in_pip = in_pip;
+        #[cfg(target_os = "macos")]
+        self.refresh_hdr(cx); // mac-hdr (fork feature)
         if !in_pip {
             // Switch the request back to the main window in the same update.
             crate::idle_inhibit::set_playing(
@@ -1612,6 +1619,89 @@ impl Player {
         .detach();
     }
 
+    // ── mac-hdr (fork feature) ──
+
+    #[cfg(target_os = "macos")]
+    fn hdr_situation(&self, info: &StreamInfo, is_short: bool) -> super::hdr_macos::Situation {
+        super::hdr_macos::Situation {
+            enabled: store::settings_snapshot().hdr_enabled,
+            headroom: self.hdr.headroom,
+            gl_path: self.mpv.as_ref().is_some_and(|m| m.gl_renderer().is_some()),
+            in_pip: self.in_pip,
+            audio_only: self.audio_only,
+            is_short,
+            is_live: info.is_live,
+            hls_only: info.hls_only,
+            offers_hdr: self.offers_hdr(),
+        }
+    }
+
+    /// The current video has an HDR format at or below the chosen quality.
+    #[cfg(target_os = "macos")]
+    pub fn offers_hdr(&self) -> bool {
+        let Some(info) = &self.streams else { return false };
+        let formats = if info.video.is_empty() { &info.muxed } else { &info.video };
+        formats.iter().any(|f| f.dynamic_range == DynamicRange::Hdr && (self.quality == 0 || streams::fmt_class(f) <= self.quality))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hdr_preference(&mut self, info: &StreamInfo, is_short: bool, fallback: streams::VideoPreference) -> streams::VideoPreference {
+        let wanted = fallback == streams::VideoPreference::Standard && super::hdr_macos::wants(&self.hdr_situation(info, is_short));
+        self.hdr.requested = wanted;
+        if wanted { streams::VideoPreference::Hdr } else { fallback }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn apply_hdr_output(&mut self, mpv: &Mpv, preference: streams::VideoPreference, selection: &Option<streams::PlaybackStream>) {
+        let on = preference == streams::VideoPreference::Hdr
+            && matches!(selection, Some(streams::PlaybackStream::Adaptive(Some(v), _)) if v.dynamic_range == DynamicRange::Hdr);
+        for (name, value) in super::hdr_macos::mpv_options(on, self.hdr.headroom) {
+            mpv.set(name, &value);
+        }
+        super::mpv::gl_macos::HDR_OUTPUT.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.hdr.active = on;
+    }
+
+    /// Reloads at the same spot (keeping pause) when HDR should switch on or off.
+    #[cfg(target_os = "macos")]
+    fn refresh_hdr(&mut self, cx: &mut Context<Self>) {
+        let Some(info) = self.streams.clone() else { return };
+        let is_short = self.video.as_ref().is_some_and(|v| v.is_short) && !info.is_live;
+        let wanted = super::hdr_macos::wants(&self.hdr_situation(&info, is_short));
+        if wanted != self.hdr.requested || (self.hdr.active && !super::hdr_macos::supported()) {
+            self.load_current(Some(self.time), true, cx);
+        }
+    }
+
+    /// The player window's screen changed or was checked again.
+    #[cfg(target_os = "macos")]
+    pub fn set_hdr_headroom(&mut self, headroom: f32, cx: &mut Context<Self>) {
+        if self.hdr.headroom != headroom {
+            self.hdr.headroom = headroom;
+            self.refresh_hdr(cx);
+        } else if self.hdr.active && !super::hdr_macos::supported() {
+            self.refresh_hdr(cx);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn hdr_headroom(&self) -> f32 {
+        self.hdr.headroom
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_hdr_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        store::update_settings(|settings| settings.hdr_enabled = enabled);
+        self.refresh_hdr(cx);
+        cx.notify();
+    }
+
+    /// " HDR" / " SDR" for the gear menu's quality row.
+    #[cfg(target_os = "macos")]
+    pub fn hdr_label(&self) -> &'static str {
+        super::hdr_macos::range_label(self.hdr.active, self.offers_hdr() && super::hdr_macos::screen_has_edr(self.hdr.headroom))
+    }
+
     /// (Re)loads current streams into mpv with current quality/audio settings.
     fn load_current(&mut self, start: Option<f64>, keep_pause: bool, cx: &mut Context<Self>) {
         // mpv restores file-local options when the previous file closes.
@@ -1633,21 +1723,27 @@ impl Player {
         // filter chain before a new file starts; it costs no lookahead.
         mpv.set("af", &audio_filter(&s.eq_preset, s.normalize_volume, info.loudness_db));
         let is_short = self.video.as_ref().is_some_and(|v| v.is_short) && !info.is_live;
+        let preference = if self.recovering_picture { streams::VideoPreference::Compatible } else { streams::VideoPreference::Standard };
+        // mac-hdr (fork feature): HDR stream and output when wanted
+        #[cfg(target_os = "macos")]
+        let preference = self.hdr_preference(&info, is_short, preference);
         let selection = streams::playback_stream(
             &info,
             self.quality,
             &s.codec_pref,
             self.audio_track.as_deref(),
             self.audio_only,
-            self.recovering_picture,
+            preference,
         );
+        #[cfg(target_os = "macos")]
+        self.apply_hdr_output(&mpv, preference, &selection);
         let mut opening = 0.0;
         let src = match selection {
             Some(streams::PlaybackStream::Hls(url)) if info.hls_only || is_short => {
                 let audio = streams::hls_audio_choice(&info, self.audio_track.as_deref());
-                let source = super::proxy::playback_hls(url, self.quality, audio.as_deref(), self.recovering_picture);
+                let source = super::proxy::playback_hls(url, self.quality, audio.as_deref(), preference);
                 if !is_short && !info.is_live && source != url {
-                    super::proxy::prefetch_opening(url, self.quality, audio.as_deref(), self.recovering_picture, start.unwrap_or(0.0));
+                    super::proxy::prefetch_opening(url, self.quality, audio.as_deref(), preference, start.unwrap_or(0.0));
                 }
                 if is_short && !self.recovering_picture && source != url && start.unwrap_or(0.0) == 0.0 {
                     opening = super::shorts_preload::hls_opening_seconds(

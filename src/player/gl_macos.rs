@@ -31,6 +31,7 @@ const GL_TEXTURE_RECTANGLE: GLenum = 0x84F5;
 const GL_RGBA8: GLenum = 0x8058;
 const GL_RGBA16F: GLenum = 0x881A;
 const GL_RGBA: GLenum = 0x1908;
+const GL_HALF_FLOAT: GLenum = 0x140B;
 const GL_R8: GLenum = 0x8229;
 const GL_RED: GLenum = 0x1903;
 const GL_RG8: GLenum = 0x822B;
@@ -186,6 +187,15 @@ unsafe extern "C" {
 
 /// `kCVPixelFormatType_420YpCbCr8BiPlanarFullRange` ('420f')
 pub const PIXEL_FORMAT_420F: u32 = u32::from_be_bytes(*b"420f");
+/// `kCVPixelFormatType_64RGBAHalf` ('RGhA'): HDR frames, PQ values, BT.2020
+/// primaries, which the patched GPUI renderer draws with EDR (mac-hdr fork feature)
+pub const PIXEL_FORMAT_RGBA_HALF: u32 = u32::from_be_bytes(*b"RGhA");
+
+// mac-hdr (fork feature): set by the player while an HDR stream plays with mpv
+// configured for PQ output; the render thread then fills RGhA surfaces
+pub static HDR_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set once an HDR surface could not be made; the player falls back to SDR
+pub static HDR_BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const kCVPixelBufferLock_ReadOnly: u64 = 1;
 
 /// A finished frame: an IOSurface-backed 420f CVPixelBuffer GPUI can draw with `surface()`.
@@ -351,6 +361,14 @@ void main() {
     o = vec4(dot(c, ky.xyz) + ky.w, 0.0, 0.0, 1.0);
 }";
 
+// mac-hdr (fork feature): copies mpv's PQ output as it is
+const FS_COPY: &str = "#version 150
+uniform sampler2D src;
+out vec4 o;
+void main() {
+    o = vec4(texelFetch(src, ivec2(gl_FragCoord.xy), 0).rgb, 1.0);
+}";
+
 const FS_CHROMA: &str = "#version 150
 uniform sampler2D src;
 uniform vec4 kcb;
@@ -384,6 +402,7 @@ pub struct GlRenderer {
     pub description: String,
     luma: GLuint,
     chroma: GLuint,
+    copy: GLuint,
     vao: GLuint,
     /// mpv's render target: an RGB texture the conversion pass reads
     rgb_tex: GLuint,
@@ -392,6 +411,9 @@ pub struct GlRenderer {
     size: (u32, u32),
     slots: Vec<Slot>,
     next: usize,
+    /// mac-hdr (fork feature): RGhA surfaces, one plane each
+    hdr_slots: Vec<Slot>,
+    hdr_next: usize,
     warned_full: bool,
 }
 
@@ -445,6 +467,7 @@ impl GlRenderer {
                 description,
                 luma: 0,
                 chroma: 0,
+                copy: 0,
                 vao: 0,
                 rgb_tex: 0,
                 rgb_fbo: 0,
@@ -452,6 +475,8 @@ impl GlRenderer {
                 size: (0, 0),
                 slots: Vec::new(),
                 next: 0,
+                hdr_slots: Vec::new(),
+                hdr_next: 0,
                 warned_full: false,
             };
             if chosen == kCGLOGLPVersion_Legacy {
@@ -459,12 +484,15 @@ impl GlRenderer {
             }
             me.luma = program(FS_LUMA)?;
             me.chroma = program(FS_CHROMA)?;
+            me.copy = program(FS_COPY)?;
             glGenVertexArrays(1, &mut me.vao);
             let k = rgb_to_gpui_ycbcr();
             let loc = |p: GLuint, n: &str| glGetUniformLocation(p, CString::new(n).unwrap().as_ptr());
             glUseProgram(me.luma);
             glUniform1i(loc(me.luma, "src"), 0);
             glUniform4f(loc(me.luma, "ky"), k[0][0], k[0][1], k[0][2], k[0][3]);
+            glUseProgram(me.copy);
+            glUniform1i(loc(me.copy, "src"), 0);
             glUseProgram(me.chroma);
             glUniform1i(loc(me.chroma, "src"), 0);
             glUniform4f(loc(me.chroma, "kcb"), k[1][0], k[1][1], k[1][2], k[1][3]);
@@ -524,37 +552,45 @@ impl GlRenderer {
                 glDeleteTextures(1, &self.rgb_tex);
                 self.rgb_tex = 0;
             }
-            for s in self.slots.drain(..) {
+            for s in self.slots.drain(..).chain(self.hdr_slots.drain(..)) {
                 glDeleteFramebuffers(2, s.fbo.as_ptr());
                 glDeleteTextures(2, s.tex.as_ptr());
             }
             self.next = 0;
+            self.hdr_next = 0;
             self.size = (0, 0);
         }
     }
 
     /// A slot nobody else holds (GPUI drops its reference once the frame is off
     /// screen and the GPU is done with it), a new one, or at worst the oldest.
-    fn slot(&mut self) -> Result<usize> {
-        let n = self.slots.len();
+    fn slot(&mut self, hdr: bool) -> Result<usize> {
+        let (slots, next) = if hdr { (&self.hdr_slots, self.hdr_next) } else { (&self.slots, self.next) };
+        let n = slots.len();
+        let mut found = None;
         for i in 0..n {
-            let k = (self.next + i) % n;
-            let rc = unsafe { CFGetRetainCount(self.slots[k].frame.raw()) };
+            let k = (next + i) % n;
+            let rc = unsafe { CFGetRetainCount(slots[k].frame.raw()) };
             if rc <= 1 {
-                self.next = (k + 1) % n.max(1);
-                return Ok(k);
+                found = Some(k);
+                break;
             }
         }
+        let set_next = |me: &mut Self, v: usize| if hdr { me.hdr_next = v } else { me.next = v };
+        if let Some(k) = found {
+            set_next(self, (k + 1) % n.max(1));
+            return Ok(k);
+        }
         if n < MAX_SLOTS {
-            let s = unsafe { self.new_slot()? };
-            self.slots.push(s);
-            self.next = 0;
+            let s = unsafe { self.new_slot(hdr)? };
+            if hdr { self.hdr_slots.push(s) } else { self.slots.push(s) }
+            set_next(self, 0);
             return Ok(n);
         }
         // Every buffer is still retained somewhere, which shouldn't happen: rewrite the
         // oldest rather than stall playback, and say so once (it could show as tearing)
-        let k = self.next % n;
-        self.next = (k + 1) % n;
+        let k = next % n;
+        set_next(self, (k + 1) % n);
         if !self.warned_full {
             self.warned_full = true;
             eprintln!("[mpv-gl] all {n} surfaces still referenced, reusing the oldest");
@@ -562,7 +598,7 @@ impl GlRenderer {
         Ok(k)
     }
 
-    unsafe fn new_slot(&mut self) -> Result<Slot> {
+    unsafe fn new_slot(&mut self, hdr: bool) -> Result<Slot> {
         let (w, h) = self.size;
         unsafe {
             let empty = CFDictionaryCreate(
@@ -589,7 +625,14 @@ impl GlRenderer {
             );
             CFRelease(empty as CFTypeRef);
             let mut pb: *mut c_void = std::ptr::null_mut();
-            let rc = CVPixelBufferCreate(std::ptr::null(), w as usize, h as usize, PIXEL_FORMAT_420F, attrs, &mut pb);
+            let rc = CVPixelBufferCreate(
+                std::ptr::null(),
+                w as usize,
+                h as usize,
+                if hdr { PIXEL_FORMAT_RGBA_HALF } else { PIXEL_FORMAT_420F },
+                attrs,
+                &mut pb,
+            );
             CFRelease(attrs as CFTypeRef);
             let pb = NonNull::new(pb as *mut CVPixelBuffer).filter(|_| rc == 0).ok_or_else(|| anyhow!("CVPixelBufferCreate: {rc}"))?;
             let frame = SurfaceFrame(CFRetained::from_raw(pb));
@@ -601,9 +644,14 @@ impl GlRenderer {
             let mut fbo = [0; 2];
             glGenTextures(2, tex.as_mut_ptr());
             glGenFramebuffers(2, fbo.as_mut_ptr());
-            let planes = [(GL_R8, GL_RED, w, h), (GL_RG8, GL_RG, w / 2, h / 2)];
+            let planes = if hdr {
+                // mac-hdr (fork feature): one RGBA half-float plane
+                vec![(GL_RGBA16F, GL_RGBA, w, h, GL_HALF_FLOAT)]
+            } else {
+                vec![(GL_R8, GL_RED, w, h, GL_UNSIGNED_BYTE), (GL_RG8, GL_RG, w / 2, h / 2, GL_UNSIGNED_BYTE)]
+            };
             let mut result = Ok(());
-            for (i, (internal, format, pw, ph)) in planes.into_iter().enumerate() {
+            for (i, (internal, format, pw, ph, ty)) in planes.into_iter().enumerate() {
                 glBindTexture(GL_TEXTURE_RECTANGLE, tex[i]);
                 tex_params(GL_TEXTURE_RECTANGLE);
                 let e = CGLTexImageIOSurface2D(
@@ -613,9 +661,9 @@ impl GlRenderer {
                     pw as GLsizei,
                     ph as GLsizei,
                     format,
-                    GL_UNSIGNED_BYTE,
+                    ty,
                     surface,
-                    i as GLuint,
+                    if hdr { 0 } else { i as GLuint },
                 );
                 if e != 0 {
                     result = Err(anyhow!("CGLTexImageIOSurface2D plane {i}: {e}"));
@@ -642,7 +690,7 @@ impl GlRenderer {
 
     /// Converts what mpv just rendered into a free 420f surface and submits the GL work.
     pub fn convert(&mut self) -> Result<SurfaceFrame> {
-        let k = self.slot()?;
+        let k = self.slot(false)?;
         let (w, h) = self.size;
         let slot = &self.slots[k];
         unsafe {
@@ -671,12 +719,44 @@ impl GlRenderer {
     }
 }
 
+impl GlRenderer {
+    /// mac-hdr (fork feature): copies what mpv just rendered (PQ, BT.2020) into a
+    /// free RGhA surface for the patched GPUI renderer and submits the GL work.
+    pub fn convert_hdr(&mut self) -> Result<SurfaceFrame> {
+        if self.rgb_format != GL_RGBA16F {
+            bail!("HDR needs a half-float render target");
+        }
+        let k = self.slot(true)?;
+        let (w, h) = self.size;
+        let slot = &self.hdr_slots[k];
+        unsafe {
+            glDisable(GL_BLEND);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_CULL_FACE);
+            glBindVertexArray(self.vao);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, self.rgb_tex);
+            glBindFramebuffer(GL_FRAMEBUFFER, slot.fbo[0]);
+            glViewport(0, 0, w as GLsizei, h as GLsizei);
+            glUseProgram(self.copy);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glUseProgram(0);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glBindVertexArray(0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glFlush();
+        }
+        Ok(slot.frame.clone())
+    }
+}
+
 impl Drop for GlRenderer {
     fn drop(&mut self) {
         unsafe {
             CGLSetCurrentContext(self.ctx);
             self.free_targets();
-            for p in [self.luma, self.chroma] {
+            for p in [self.luma, self.chroma, self.copy] {
                 if p != 0 {
                     glDeleteProgram(p);
                 }

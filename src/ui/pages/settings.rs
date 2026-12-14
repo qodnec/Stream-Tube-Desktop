@@ -347,16 +347,9 @@ fn stacked_row(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> 
 
 fn switch(id: &'static str, on: bool, set: fn(&mut Settings, bool), cx: &App) -> impl IntoElement {
     let p = pal(cx);
-    div()
+    crate::ui::widgets::toggle_indicator(on, p.accent.into(), p.hover.into())
         .id(id)
-        .flex_none()
-        .relative()
-        .w(px(40.))
-        .h(px(22.))
-        .rounded_full()
         .cursor_pointer()
-        .bg(if on { p.accent } else { p.hover })
-        .child(div().absolute().top(px(3.)).left(if on { px(21.) } else { px(3.) }).size(px(16.)).rounded_full().bg(white()))
         .on_click(move |_, window, cx| {
             store::update_settings(|s| set(s, !on));
             after_change(id, window, cx);

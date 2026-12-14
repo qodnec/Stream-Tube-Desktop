@@ -247,6 +247,7 @@ pub struct StreamFormat {
     pub url: String,
     pub mime: String,
     pub codecs: String,
+    pub dynamic_range: DynamicRange,
     pub bitrate: u64,
     pub width: u32,
     pub height: u32,
@@ -257,6 +258,14 @@ pub struct StreamFormat {
     pub content_length: Option<u64>,
     pub is_audio: bool,
     pub is_muxed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DynamicRange {
+    #[default]
+    Unknown,
+    Sdr,
+    Hdr,
 }
 
 #[derive(Clone, Debug, Default)]

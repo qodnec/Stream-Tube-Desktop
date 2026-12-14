@@ -4,6 +4,7 @@
 //! throttles large single requests. mpv asks for whole files, so it talks to
 //! this proxy instead, which serves mpv's (possibly open-ended) ranges by
 //! fetching bounded chunks from YouTube, like yt-dlp's chunked downloader.
+use crate::api::streams::{self, VideoPreference};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -245,10 +246,10 @@ pub fn local_url(url: &str, len: Option<u64>, mime: &str) -> String {
 /// IPv4 only, which the stream URLs are bound to), and variants taller than
 /// `max_height` (0 = no limit) are left out so mpv plays the chosen quality.
 pub fn local_hls(url: &str, max_height: u32, audio: Option<&str>) -> String {
-    playback_hls(url, max_height, audio, false)
+    playback_hls(url, max_height, audio, VideoPreference::Standard)
 }
 
-pub(super) fn playback_hls(url: &str, max_height: u32, audio: Option<&str>, prefer_avc: bool) -> String {
+pub(super) fn playback_hls(url: &str, max_height: u32, audio: Option<&str>, preference: VideoPreference) -> String {
     let Some(p) = proxy() else { return url.to_string() };
     let id = register(p, url, None, HLS);
     let mut url = format!("{}/h/{id}.m3u8?max={max_height}", p.base());
@@ -256,8 +257,11 @@ pub(super) fn playback_hls(url: &str, max_height: u32, audio: Option<&str>, pref
         url.push_str("&audio=");
         url.push_str(&crate::api::http::urlencode(audio));
     }
-    if prefer_avc {
-        url.push_str("&avc=1");
+    match preference {
+        VideoPreference::Standard => {}
+        VideoPreference::Sdr => url.push_str("&sdr=1"),
+        VideoPreference::Compatible => url.push_str("&avc=1"),
+        VideoPreference::Hdr => url.push_str("&hdr=1"),
     }
     url
 }
@@ -338,7 +342,7 @@ fn caption_body(key: &str, url: &str, auto: bool, srv3_url: Option<&str>) -> Opt
     Some(body)
 }
 
-pub(super) fn hls_attr(line: &str, key: &str) -> Option<String> {
+pub(crate) fn hls_attr(line: &str, key: &str) -> Option<String> {
     // match KEY= at an attribute boundary (so AUDIO= doesn't hit "VIDEO-RANGE=..."-like names)
     let mut search = line;
     loop {
@@ -359,7 +363,7 @@ pub(super) fn hls_attr(line: &str, key: &str) -> Option<String> {
 /// `max_height` and the codec preference) plus its default audio rendition.
 /// ffmpeg opens every playlist a master lists before starting, so serving the
 /// full master (often 30+ playlists) delays the start by many seconds.
-pub(super) fn select_master(text: &str, max_height: u32, audio_name: Option<&str>, prefer_avc: bool) -> Option<String> {
+pub(super) fn select_master(text: &str, max_height: u32, audio_name: Option<&str>, preference: VideoPreference) -> Option<String> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let mut header = Vec::new();
     let mut medias = Vec::new();
@@ -394,12 +398,20 @@ pub(super) fn select_master(text: &str, max_height: u32, audio_name: Option<&str
         if kind == pref { 3 } else if kind == "h264" { 2 } else { 1 }
     };
     let bw = |l: &str| hls_attr(l, "BANDWIDTH").and_then(|b| b.parse::<u64>().ok()).unwrap_or(0);
-    let compatible = |l: &str| prefer_avc && crate::api::streams::is_avc(&hls_attr(l, "CODECS").unwrap_or_default());
+    let rank = |l: &str| {
+        let codecs = hls_attr(l, "CODECS").unwrap_or_default();
+        let range = streams::hls_dynamic_range(hls_attr(l, "VIDEO-RANGE").as_deref(), &codecs);
+        let compatible = preference == VideoPreference::Compatible && streams::is_avc(&codecs);
+        (compatible, preference.range_rank(range, &codecs, class(l)))
+    };
     let fits: Vec<&(&str, &str)> = variants.iter().filter(|(l, _)| max_height == 0 || class(l) <= max_height).collect();
     let chosen = if fits.is_empty() {
-        variants.iter().min_by_key(|(l, _)| (class(l), bw(l)))
+        variants.iter().min_by_key(|(l, _)| {
+            let (_, (_, height, matched)) = rank(l);
+            (height, !matched, bw(l))
+        })
     } else {
-        fits.into_iter().max_by_key(|(l, _)| (compatible(l), class(l), !crate::api::streams::is_hdr_codecs(&hls_attr(l, "CODECS").unwrap_or_default()), codec_rank(l), bw(l)))
+        fits.into_iter().max_by_key(|(l, _)| (rank(l), codec_rank(l), bw(l)))
     };
     let (inf, uri) = chosen?;
     let mut out = String::new();
@@ -516,7 +528,7 @@ pub(super) fn playlist_url(base: &str, uri: &str) -> Option<String> {
     matches!(resolved.scheme(), "https" | "http").then(|| resolved.into())
 }
 
-fn serve_playlist(conn: &mut TcpStream, p: &Proxy, url: &str, max_height: u32, audio: Option<&str>, prefer_avc: bool) -> std::io::Result<()> {
+fn serve_playlist(conn: &mut TcpStream, p: &Proxy, url: &str, max_height: u32, audio: Option<&str>, preference: VideoPreference) -> std::io::Result<()> {
     let mut text = PLAYLISTS.lock().iter().find(|(key, _)| key == url).map(|(_, text)| text.clone());
     if text.is_none() {
         text = take_opening(url).and_then(|(body, _)| std::str::from_utf8(&body).ok().map(Arc::from));
@@ -552,7 +564,7 @@ fn serve_playlist(conn: &mut TcpStream, p: &Proxy, url: &str, max_height: u32, a
         write!(conn, "HTTP/1.1 302 Found\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
         return conn.flush();
     };
-    let selected = text.contains("#EXT-X-STREAM-INF").then(|| select_master(&text, max_height, audio, prefer_avc)).flatten();
+    let selected = text.contains("#EXT-X-STREAM-INF").then(|| select_master(&text, max_height, audio, preference)).flatten();
     let body = rewrite_playlist(p, url, selected.as_deref().unwrap_or(&text), max_height);
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -776,7 +788,15 @@ fn serve(mut conn: TcpStream) -> std::io::Result<()> {
         let max = param("max").and_then(|m| m.parse().ok()).unwrap_or(0);
         let audio = param("audio").map(crate::api::http::urldecode);
         return match lookup(rest) {
-            Some(url) => serve_playlist(&mut conn, p, &url, max, audio.as_deref(), param("avc") == Some("1")),
+            Some(url) => {
+                let preference = match (param("hdr"), param("sdr"), param("avc")) {
+                    (Some("1"), _, _) => VideoPreference::Hdr,
+                    (_, Some("1"), _) => VideoPreference::Sdr,
+                    (_, _, Some("1")) => VideoPreference::Compatible,
+                    _ => VideoPreference::Standard,
+                };
+                serve_playlist(&mut conn, p, &url, max, audio.as_deref(), preference)
+            }
             None => conn.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
         };
     }
@@ -953,7 +973,7 @@ const OPENING_SEGMENTS: usize = 3;
 const OPENING_LIMIT: usize = 32 << 20;
 
 /// Starts fetching what mpv will ask for first when it opens `master_url`.
-pub(super) fn prefetch_opening(master_url: &str, max_height: u32, audio: Option<&str>, prefer_avc: bool, start: f64) {
+pub(super) fn prefetch_opening(master_url: &str, max_height: u32, audio: Option<&str>, preference: VideoPreference, start: f64) {
     let generation = {
         let mut o = OPENING.lock();
         let o = o.get_or_insert_with(Opening::default);
@@ -977,7 +997,7 @@ pub(super) fn prefetch_opening(master_url: &str, max_height: u32, audio: Option<
     std::thread::spawn(move || {
         let master = PLAYLISTS.lock().iter().find(|(key, _)| *key == master_url).map(|(_, t)| t.clone()).or_else(|| fetch_text(&master_url));
         let Some(master) = master else { return };
-        let Some(selected) = select_master(&master, max_height, audio.as_deref(), prefer_avc) else { return };
+        let Some(selected) = select_master(&master, max_height, audio.as_deref(), preference) else { return };
         for uri in rendition_uris(&selected) {
             let Some(url) = playlist_url(&master_url, &uri) else { continue };
             if !claim(generation, &url) {
@@ -1388,6 +1408,28 @@ mod live_hls_table_tests {
 #[cfg(test)]
 mod range_prefetch_tests {
     use super::*;
+
+    #[test]
+    fn hdr_master_uses_the_selected_range_and_audio_group() {
+        let master = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sdr\",NAME=\"English\",URI=\"sdr-audio.m3u8\"\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"hdr\",NAME=\"English\",URI=\"hdr-audio.m3u8\"\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,VIDEO-RANGE=SDR,AUDIO=\"sdr\"\n720.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,VIDEO-RANGE=SDR,AUDIO=\"sdr\"\n1080.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,VIDEO-RANGE=HLG,AUDIO=\"hdr\"\n1080-hlg.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=3840x2160,VIDEO-RANGE=PQ,AUDIO=\"hdr\"\n2160-pq.m3u8\n",
+        );
+        let select = |limit, mode| select_master(master, limit, Some("English"), mode).unwrap();
+        let sdr = select(1080, VideoPreference::Standard);
+        assert!(sdr.contains("1080.m3u8") && sdr.contains("sdr-audio.m3u8"));
+        assert!(!sdr.contains("1080-hlg.m3u8"));
+        let hdr = select(1080, VideoPreference::Hdr);
+        assert!(hdr.contains("1080-hlg.m3u8") && hdr.contains("hdr-audio.m3u8"));
+        assert!(!hdr.contains("sdr-audio.m3u8"));
+        assert!(select(720, VideoPreference::Hdr).contains("720.m3u8"));
+        assert!(select(2160, VideoPreference::Sdr).contains("1080.m3u8"));
+    }
     use std::time::{Duration, Instant};
 
     fn request(socket: &TcpStream) -> String {

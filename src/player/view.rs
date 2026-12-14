@@ -407,6 +407,18 @@ pub struct PlayerView {
 impl PlayerView {
     pub fn new(player: Entity<Player>, mini: bool, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&player, |_, _, cx| cx.notify());
+        // mac-hdr (fork feature): re-check the screen's HDR headroom every second
+        // (the window may have moved to another display); see `render`
+        #[cfg(target_os = "macos")]
+        if !mini {
+            cx.spawn(async move |view, cx| loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                if view.update(cx, |view, cx| if !view.pip { cx.notify() }).is_err() {
+                    break;
+                }
+            })
+            .detach();
+        }
         Self {
             stats_tick: None,
             player,
@@ -585,6 +597,15 @@ pub(crate) fn mini_player_radius() -> Rems {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // mac-hdr (fork feature): tell the player which screen it is on
+        #[cfg(target_os = "macos")]
+        if !self.mini && !self.pip {
+            let headroom = super::hdr_macos::window_headroom(window);
+            if self.player.read(cx).hdr_headroom() != headroom {
+                let player = self.player.clone();
+                cx.defer(move |cx| player.update(cx, |p, cx| p.set_hdr_headroom(headroom, cx)));
+            }
+        }
         crate::perf::add(&crate::perf::VIEW_RENDERS, 1);
         let p = pal(cx);
         let pl = self.player.read(cx);
@@ -2749,11 +2770,16 @@ impl PlayerView {
                 } else {
                     let h = pl.current_height();
                     let fps = pl.current_fps();
+                    // mac-hdr (fork feature): "1080p60 HDR" / "SDR"
+                    #[cfg(target_os = "macos")]
+                    let range = if self.mini || self.pip { "" } else { pl.hdr_label() };
+                    #[cfg(not(target_os = "macos"))]
+                    let range = "";
                     match (pl.quality, h) {
                         (_, 0) => translate("Auto").into(),
                         // like youtube.com: "Auto (1080p60)" while Auto picks
-                        (0, h) => format!("{} ({h}p{})", translate("Auto"), fps_suffix(fps)),
-                        (_, h) => format!("{h}p{}", fps_suffix(fps)),
+                        (0, h) => format!("{} ({h}p{}{range})", translate("Auto"), fps_suffix(fps)),
+                        (_, h) => format!("{h}p{}{range}", fps_suffix(fps)),
                     }
                 };
                 let caption = pl
@@ -2768,6 +2794,19 @@ impl PlayerView {
                 // Subtitles/CC, Playback speed, Quality. The app's own audio options go
                 // first, where youtube.com has Stable Volume; Loop, Stats for nerds and the
                 // rest are in the right-click menu, as on youtube.com.
+                // mac-hdr (fork feature)
+                #[cfg(target_os = "macos")]
+                if !self.mini && !self.pip {
+                    let on = store::settings_snapshot().hdr_enabled;
+                    panel = panel.child(
+                        row("m-hdr".into(), Some("sun"), translate("Use HDR when available").into(), None, false)
+                            .child(crate::ui::widgets::toggle_indicator(on, pal(cx).accent.into(), hsla(0., 0., 0.35, 1.)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.player.update(cx, |player, cx| player.set_hdr_enabled(!on, cx));
+                                cx.notify();
+                            })),
+                    );
+                }
                 panel = panel
                     .child(
                         row("m-ao".into(), Some("headphones"), translate("Audio only (background)").into(), Some(translate(if audio_only { "On" } else { "Off" }).into()), false)
