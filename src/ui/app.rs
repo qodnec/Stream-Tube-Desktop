@@ -1422,7 +1422,10 @@ impl Render for Shell {
             _ => false,
         };
         let clip = cx.global::<crate::ui::slot::PageClip>().0.clone();
-        let main = has_slot.then(|| crate::ui::pip::main_surface(&a.main_view, cx).clip(clip.clone()));
+        // scroll-mini (fork feature): scrolled past the video, it floats in a corner
+        let float = crate::ui::scroll_mini::update(matches!(a.route, Route::Watch { .. }) && has_slot, window, cx);
+        let floating = float.then(|| crate::ui::scroll_mini::overlay(a.mini_view.clone().into(), a.mini_geom, cx)).into_iter().flatten();
+        let main = (has_slot && !float).then(|| crate::ui::pip::main_surface(&a.main_view, cx).clip(clip.clone()));
         // only over a thumbnail drawn on this page (the slot is cleared when a
         // preview stops or moves to another video)
         let preview = (crate::player::preview::showing(cx).is_some() && cx.global::<crate::player::preview::PreviewSlot>().0.get().is_some()).then(|| {
@@ -1444,6 +1447,7 @@ impl Render for Shell {
             .children(main)
             .children(preview)
             .children(mini)
+            .children(floating) // scroll-mini (fork feature)
             // trackpad swipes back / forward over the whole window, the video included
             // (drawn above the page, it would keep them from the page's own listeners)
             .child({

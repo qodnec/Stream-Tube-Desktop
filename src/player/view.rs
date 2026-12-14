@@ -607,6 +607,11 @@ impl Render for PlayerView {
             }
         }
         crate::perf::add(&crate::perf::VIEW_RENDERS, 1);
+        // scroll-mini (fork feature): the floating player came or went under a
+        // still pointer, so the hover it last saw is stale
+        if self.mini && crate::ui::scroll_mini::take_hover_reset() {
+            self.hovering = false;
+        }
         let p = pal(cx);
         let pl = self.player.read(cx);
         let mini = self.mini;
@@ -1668,6 +1673,11 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
 /// page). From the picture-in-picture window, that window closes and the main
 /// window comes forward with the page.
 fn return_to_player(player: &Entity<Player>, window: &mut Window, cx: &mut App) {
+    // scroll-mini (fork feature): the floating player scrolls back up to the video
+    if crate::ui::scroll_mini::back_to_video(cx) {
+        window.refresh();
+        return;
+    }
     let Some(v) = player.read(cx).video.clone() else { return };
     let route = if v.is_short && !store::settings_snapshot().shorts_in_player {
         Route::Shorts(Some(v.id))
@@ -1978,8 +1988,13 @@ impl PlayerView {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(hsla(0., 0., 1., 0.2)))
                                 .child(icon("x").size_5().text_color(white()))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
+                                    // scroll-mini (fork feature): on the watch page it only hides the floating player
+                                    if crate::ui::scroll_mini::dismiss(cx) {
+                                        window.refresh();
+                                        return;
+                                    }
                                     this.player.update(cx, |p, cx| p.stop(cx));
                                 })),
                         ),

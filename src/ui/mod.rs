@@ -6,6 +6,8 @@ pub mod image_cache;
 pub mod music;
 pub mod pages;
 pub mod pip;
+// scroll-mini (fork feature)
+pub mod scroll_mini;
 pub mod slot;
 pub mod transcript_menu;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
