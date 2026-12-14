@@ -1967,8 +1967,13 @@ impl PlayerView {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(hsla(0., 0., 1., 0.2)))
                                 .child(icon("x").size_5().text_color(white()))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
+                                    // scroll-mini (fork feature): on the watch page it only hides the floating player
+                                    if crate::ui::scroll_mini::dismiss(cx) {
+                                        window.refresh();
+                                        return;
+                                    }
                                     this.player.update(cx, |p, cx| p.stop(cx));
                                 })),
                         ),

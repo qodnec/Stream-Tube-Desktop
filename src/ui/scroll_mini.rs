@@ -100,6 +100,17 @@ pub(crate) fn back_to_video(cx: &mut App) -> bool {
     true
 }
 
+/// The x on the floating player: hides it for the current video (playback
+/// goes on in the page). Returns false (do nothing) when it isn't showing.
+pub(crate) fn dismiss(cx: &App) -> bool {
+    if !FLOATING.with(Cell::get) {
+        return false;
+    }
+    let id = crate::player::controller::player(cx).read(cx).video.as_ref().map(|v| v.id.clone());
+    DISMISSED.with(|d| *d.borrow_mut() = id);
+    true
+}
+
 /// The floating frame (anchored like the mini player, `geom` = right, bottom,
 /// width) and the mini player view drawn over it. Called only while `update`
 /// says it floats.
@@ -108,10 +119,10 @@ pub(crate) fn overlay(mini_view: AnyView, geom: (f32, f32, f32), cx: &App) -> [A
     let (right, bottom, w) = geom;
     let h = w * 9.0 / 16.0;
     let pl = crate::player::controller::player(cx).read(cx);
-    let (id, title, channel) = pl
+    let (title, channel) = pl
         .video
         .as_ref()
-        .map(|v| (v.id.clone(), v.title.clone(), v.channel_name.clone()))
+        .map(|v| (v.title.clone(), v.channel_name.clone()))
         .unwrap_or_default();
     let slot = cx.global::<crate::ui::slot::MiniSlot>().0.clone();
     let frame = div()
@@ -150,9 +161,9 @@ pub(crate) fn overlay(mini_view: AnyView, geom: (f32, f32, f32), cx: &App) -> [A
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(title))
                         .child(div().text_xs().text_color(p.text2).truncate().child(channel)),
                 )
-                .child(icon_button("scroll-mini-close", "x", cx).on_click(move |_, window, cx| {
+                .child(icon_button("scroll-mini-close", "x", cx).on_click(|_, window, cx| {
                     cx.stop_propagation();
-                    DISMISSED.with(|d| *d.borrow_mut() = Some(id.clone()));
+                    dismiss(cx);
                     window.refresh();
                 })),
         )
