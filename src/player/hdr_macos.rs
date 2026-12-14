@@ -37,12 +37,11 @@ pub struct Situation {
     pub audio_only: bool,
     pub is_short: bool,
     pub is_live: bool,
-    pub hls_only: bool,
     pub offers_hdr: bool,
 }
 
 /// Whether to play this video in HDR: only regular (not live, not Shorts)
-/// videos with an HDR format, on the GPU path, in the main window.
+/// videos with an HDR format (adaptive or an HLS variant), on the GPU path, in the main window.
 pub fn wants(s: &Situation) -> bool {
     s.enabled
         && screen_has_edr(s.headroom)
@@ -51,7 +50,6 @@ pub fn wants(s: &Situation) -> bool {
         && !s.audio_only
         && !s.is_short
         && !s.is_live
-        && !s.hls_only
         && s.offers_hdr
         && supported()
 }
@@ -113,7 +111,6 @@ mod tests {
             audio_only: false,
             is_short: false,
             is_live: false,
-            hls_only: false,
             offers_hdr: true,
         }
     }
@@ -121,7 +118,7 @@ mod tests {
     #[test]
     fn hdr_only_for_regular_hdr_videos_on_edr_screens() {
         assert!(wants(&situation()));
-        let off: [fn(&mut Situation); 9] = [
+        let off: [fn(&mut Situation); 8] = [
             |s| s.enabled = false,
             |s| s.headroom = 1.0,
             |s| s.gl_path = false,
@@ -129,7 +126,6 @@ mod tests {
             |s| s.audio_only = true,
             |s| s.is_short = true,
             |s| s.is_live = true,
-            |s| s.hls_only = true,
             |s| s.offers_hdr = false,
         ];
         for change in off {

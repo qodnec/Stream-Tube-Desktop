@@ -1631,7 +1631,6 @@ impl Player {
             audio_only: self.audio_only,
             is_short,
             is_live: info.is_live,
-            hls_only: info.hls_only,
             offers_hdr: self.offers_hdr(),
         }
     }
@@ -1654,7 +1653,12 @@ impl Player {
     #[cfg(target_os = "macos")]
     fn apply_hdr_output(&mut self, mpv: &Mpv, preference: streams::VideoPreference, selection: &Option<streams::PlaybackStream>) {
         let on = preference == streams::VideoPreference::Hdr
-            && matches!(selection, Some(streams::PlaybackStream::Adaptive(Some(v), _)) if v.dynamic_range == DynamicRange::Hdr);
+            && match selection {
+                Some(streams::PlaybackStream::Adaptive(Some(v), _)) => v.dynamic_range == DynamicRange::Hdr,
+                // the proxy picks an HDR variant from the master playlist (offers_hdr checked one exists)
+                Some(streams::PlaybackStream::Hls(_)) => self.offers_hdr(),
+                _ => false,
+            };
         for (name, value) in super::hdr_macos::mpv_options(on, self.hdr.headroom) {
             mpv.set(name, &value);
         }
@@ -1669,8 +1673,8 @@ impl Player {
                 None => "none".into(),
             };
             eprintln!(
-                "[hdr] output {on}: enabled {} headroom {} gl {} pip {} audio_only {} short {} live {} hls_only {} offers {} supported {} recovering {} -> {chosen}",
-                st.enabled, st.headroom, st.gl_path, st.in_pip, st.audio_only, st.is_short, st.is_live, st.hls_only, st.offers_hdr,
+                "[hdr] output {on}: enabled {} headroom {} gl {} pip {} audio_only {} short {} live {} offers {} supported {} recovering {} -> {chosen}",
+                st.enabled, st.headroom, st.gl_path, st.in_pip, st.audio_only, st.is_short, st.is_live, st.offers_hdr,
                 super::hdr_macos::supported(), self.recovering_picture,
             );
         }
