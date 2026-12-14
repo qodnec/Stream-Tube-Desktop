@@ -846,6 +846,7 @@ mod hdr_tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs a GPU; run with --ignored on a Mac"]
     fn hdr_surface_can_be_made() {
         let mut gl = GlRenderer::new().expect("GL context");
         gl.target(64, 36).expect("target");
