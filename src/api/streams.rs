@@ -161,7 +161,8 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
                 }
             }
             let mut vision_err = match vision {
-                Ok(info) => return Ok(info),
+                // 8k (fork feature): the Apple clients' HLS manifests stop at 2160p
+                Ok(info) => return Ok(with_above_4k(video_id, info)),
                 Err(e) => e,
             };
             if signed_in {
@@ -219,6 +220,34 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
             .or_else(|e| android_low.ok_or(e))
         }
     }
+}
+
+/// 8k (fork feature): YouTube's HLS manifests for the Apple clients top out at
+/// 2160p, so a video that reaches 2160p there may have 4320p (8K) too. Android VR
+/// returns the adaptive formats, 8K AV1 HDR included: when it has more than
+/// 2160p, it is used instead, so the quality menu offers 8K. Otherwise, or if it
+/// fails, the HLS answer is kept.
+fn with_above_4k(video_id: &str, info: StreamInfo) -> StreamInfo {
+    if info.is_live || !reaches_4k_ceiling(&info) {
+        return info;
+    }
+    match android_vr(video_id) {
+        Ok(vr) if top_height(&vr) > 2160 && !vr.audio.is_empty() => {
+            if crate::perf::on() {
+                eprintln!("[streams] {video_id}: Android VR has {}p, above the HLS 2160p", top_height(&vr));
+            }
+            vr
+        }
+        _ => info,
+    }
+}
+
+fn top_height(info: &StreamInfo) -> u32 {
+    info.video.iter().map(fmt_class).max().unwrap_or(0)
+}
+
+fn reaches_4k_ceiling(info: &StreamInfo) -> bool {
+    top_height(info) == 2160
 }
 
 type Cache = std::collections::HashMap<String, (StreamInfo, std::time::Instant)>;
@@ -1678,6 +1707,16 @@ mod tests {
             println!("downloaded {} bytes", bytes.len());
             assert!(bytes.len() > 500_000);
         }
+    }
+
+    #[test]
+    fn only_videos_at_the_hls_ceiling_look_for_8k() {
+        let fmt = |height: u32| StreamFormat { height, width: height * 16 / 9, ..Default::default() };
+        let info = |heights: &[u32]| StreamInfo { video: heights.iter().map(|h| fmt(*h)).collect(), ..Default::default() };
+        assert!(super::reaches_4k_ceiling(&info(&[1080, 2160])));
+        assert!(!super::reaches_4k_ceiling(&info(&[720, 1080])));
+        assert!(!super::reaches_4k_ceiling(&info(&[])));
+        assert_eq!(super::top_height(&info(&[1440, 4320, 2160])), 4320);
     }
 
     /// Per-client inventory and playback choice: VID=<id> cargo test repro_no_audio -- --ignored --nocapture
