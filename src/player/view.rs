@@ -591,6 +591,36 @@ fn chip_label(s: f64) -> String {
     if s.fract() == 0.0 { format!("{s:.1}") } else { format!("{s}") }
 }
 
+/// tall-menu (fork feature): how tall the gear menu may get before it scrolls. The
+/// main and quality menus (`fit`) take the room they need, up to the top of the
+/// player; the others, some with long lists, stay at 380px. 64px are the controls
+/// below the menu, 12px a gap above it.
+fn menu_max_height(player_height: f32, fit: bool) -> f32 {
+    const LIST: f32 = 380.;
+    if player_height <= 0. {
+        return LIST;
+    }
+    let room = (player_height - 64. - 12.).max(120.);
+    if fit { room } else { room.min(LIST) }
+}
+
+#[cfg(test)]
+mod menu_height_tests {
+    use super::menu_max_height;
+
+    #[test]
+    fn main_menu_uses_the_players_height_and_lists_stay_short() {
+        // eleven 40px rows and the padding, the most the main menu can hold
+        assert!(menu_max_height(600., true) >= 11. * 40. + 16.);
+        assert_eq!(menu_max_height(600., false), 380.);
+        // never taller than a small player
+        assert_eq!(menu_max_height(300., true), 224.);
+        assert_eq!(menu_max_height(300., false), 224.);
+        // not laid out yet
+        assert_eq!(menu_max_height(0., true), 380.);
+    }
+}
+
 pub(crate) fn mini_player_radius() -> Rems {
     rems(0.75 * crate::ui::thumbnail_corner_scale())
 }
@@ -2757,13 +2787,16 @@ impl PlayerView {
                     cx.notify();
                 }))
         };
+        // tall-menu (fork feature): with the HDR row the main menu outgrew 380px and
+        // hid Quality below the fold
+        let max_height = menu_max_height(f32::from(self.root_bounds.get().size.height), matches!(menu, Menu::Main | Menu::Quality));
         let mut panel = div()
             .id("player-menu")
             .absolute()
             .right_3()
             .bottom(px(64.))
             .w(px(300.))
-            .max_h(px(380.))
+            .max_h(px(max_height))
             .overflow_y_scroll()
             .py_2()
             .rounded_xl()
