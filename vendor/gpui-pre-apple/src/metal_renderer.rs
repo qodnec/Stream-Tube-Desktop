@@ -9,7 +9,7 @@ use gpui::{
 use image::RgbaImage;
 use objc2::{Message, rc::Retained, runtime::ProtocolObject};
 use objc2_core_foundation::{CFRetained, CGSize};
-use objc2_core_graphics::{CGColorSpace, kCGColorSpaceExtendedDisplayP3};
+use objc2_core_graphics::{CGColorSpace, kCGColorSpaceDisplayP3, kCGColorSpaceExtendedDisplayP3};
 use objc2_core_video::{
     CVMetalTexture, CVMetalTextureCache, CVMetalTextureGetTexture, CVPixelBufferGetHeight,
     CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
@@ -40,10 +40,15 @@ pub(crate) type PointF = gpui::Point<f32>;
 const SHADERS_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
 #[cfg(feature = "runtime_shaders")]
 const SHADERS_SOURCE_FILE: &str = include_str!(concat!(env!("OUT_DIR"), "/stitched_shaders.metal"));
-// Stream Tube patch (mac-hdr): the window draws in half floats with an extended
-// colour space, so video frames can go brighter than SDR white (EDR). The UI
-// shaders write the same values as before.
-const DRAWABLE_FORMAT: MTLPixelFormat = MTLPixelFormat::RGBA16Float;
+// Stream Tube patch (mac-hdr): while an HDR video frame is in the scene, the window
+// draws in half floats with an extended colour space, so the video can go brighter
+// than SDR white (EDR). The rest of the time it uses 8-bit drawables, half the size
+// (a window keeps several). The UI shaders write the same values either way.
+const SDR_FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
+const HDR_FORMAT: MTLPixelFormat = MTLPixelFormat::RGBA16Float;
+/// How long the window stays in half floats after the last HDR frame, so a seek or
+/// the next video of a playlist doesn't switch it back and forth.
+const HDR_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
 /// Stream Tube patch (mac-hdr): `kCVPixelFormatType_64RGBAHalf` ('RGhA'), an HDR
 /// video frame with BT.2020 primaries and PQ-encoded values.
 const PIXEL_FORMAT_64RGBA_HALF: u32 = u32::from_be_bytes(*b"RGhA");
@@ -143,14 +148,13 @@ pub struct MetalRenderer {
     opaque: bool,
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     paths_rasterization_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    path_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    hdr_surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    // Stream Tube patch (mac-hdr)
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    /// for the format last drawn into; the other set waits in `spare_pipelines`
+    pipelines: WindowPipelines,
+    spare_pipelines: Option<WindowPipelines>,
+    /// the layer is in half floats at least until then
+    hdr_until: Option<std::time::Instant>,
     unit_vertices: Retained<ProtocolObject<dyn MTLBuffer>>,
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
@@ -162,6 +166,46 @@ pub struct MetalRenderer {
     /// rendering headlessly without reading pixels back.
     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
     headless_render_target: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+}
+
+/// Stream Tube patch (mac-hdr): the pipelines that draw into the window, for one format.
+struct WindowPipelines {
+    format: MTLPixelFormat,
+    path_sprites: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    shadows: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    quads: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    underlines: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    monochrome_sprites: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    polychrome_sprites: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    surfaces: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    hdr_surfaces: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+}
+
+impl WindowPipelines {
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        library: &ProtocolObject<dyn MTLLibrary>,
+        format: MTLPixelFormat,
+    ) -> Result<Self> {
+        Ok(Self {
+            format,
+            path_sprites: build_path_sprite_pipeline_state(device, library, "path_sprites", "path_sprite_vertex", "path_sprite_fragment", format)?,
+            shadows: build_pipeline_state(device, library, "shadows", "shadow_vertex", "shadow_fragment", format)?,
+            quads: build_pipeline_state(device, library, "quads", "quad_vertex", "quad_fragment", format)?,
+            underlines: build_pipeline_state(device, library, "underlines", "underline_vertex", "underline_fragment", format)?,
+            monochrome_sprites: build_pipeline_state(device, library, "monochrome_sprites", "monochrome_sprite_vertex", "monochrome_sprite_fragment", format)?,
+            polychrome_sprites: build_pipeline_state(device, library, "polychrome_sprites", "polychrome_sprite_vertex", "polychrome_sprite_fragment", format)?,
+            surfaces: build_pipeline_state(device, library, "surfaces", "surface_vertex", "surface_fragment", format)?,
+            hdr_surfaces: build_pipeline_state(device, library, "hdr_surfaces", "surface_vertex", "hdr_surface_fragment", format)?,
+        })
+    }
+}
+
+/// Stream Tube patch (mac-hdr): whether the scene shows an HDR video frame.
+fn scene_has_hdr(scene: &Scene) -> bool {
+    scene.surfaces.iter().any(|surface| {
+        CVPixelBufferGetPixelFormatType(&surface.image_buffer) == PIXEL_FORMAT_64RGBA_HALF
+    })
 }
 
 #[repr(C)]
@@ -206,20 +250,8 @@ impl MetalRenderer {
         use_display_p3: bool,
     ) {
         layer.setDevice(Some(device));
-        // Stream Tube patch (mac-hdr): half floats in extended Display P3 (sRGB
-        // curve, values above 1.0 are EDR). UI colours keep the values they had in
-        // 8-bit; HDR video frames may go above 1.0.
         let _ = use_display_p3;
-        layer.setPixelFormat(DRAWABLE_FORMAT);
-        // SAFETY: The constant is extern, from Core Graphics
-        let extended_p3_name = unsafe { kCGColorSpaceExtendedDisplayP3 };
-        if let Some(color_space) = CGColorSpace::with_name(Some(extended_p3_name)) {
-            layer.setColorspace(Some(&color_space));
-        } else {
-            log::error!("unable to create the extended Display P3 color space");
-        }
-        #[cfg(target_os = "macos")]
-        layer.setWantsExtendedDynamicRangeContent(true);
+        Self::set_layer_hdr(layer, false);
         // Support direct-to-display rendering if the window is not transparent
         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
         layer.setOpaque(!transparent);
@@ -238,6 +270,51 @@ impl MetalRenderer {
             objc2_quartz_core::CAAutoresizingMask::LayerWidthSizable
                 | objc2_quartz_core::CAAutoresizingMask::LayerHeightSizable,
         );
+    }
+
+    /// Stream Tube patch (mac-hdr): half floats in extended Display P3 (sRGB curve,
+    /// values above 1.0 are EDR) or 8 bits in Display P3. Both show the UI's colours
+    /// the same; only HDR video frames go above 1.0.
+    fn set_layer_hdr(layer: &CAMetalLayer, hdr: bool) {
+        layer.setPixelFormat(if hdr { HDR_FORMAT } else { SDR_FORMAT });
+        // SAFETY: The constants are extern, from Core Graphics
+        let name = unsafe { if hdr { kCGColorSpaceExtendedDisplayP3 } else { kCGColorSpaceDisplayP3 } };
+        if let Some(color_space) = CGColorSpace::with_name(Some(name)) {
+            layer.setColorspace(Some(&color_space));
+        } else {
+            log::error!("unable to create the Display P3 color space");
+        }
+        #[cfg(target_os = "macos")]
+        layer.setWantsExtendedDynamicRangeContent(hdr);
+    }
+
+    /// Stream Tube patch (mac-hdr): puts the layer in the format this scene needs. It
+    /// applies to the drawables handed out from now on, so a frame may still be drawn
+    /// into one of the old format (`use_pipelines_for` goes by the drawable).
+    fn choose_layer_format(&mut self, layer: &CAMetalLayer, scene: &Scene) {
+        let was = self.hdr_until.is_some();
+        let now = std::time::Instant::now();
+        if scene_has_hdr(scene) {
+            self.hdr_until = Some(now + HDR_LINGER);
+        } else if self.hdr_until.is_some_and(|until| now >= until) {
+            self.hdr_until = None;
+        }
+        if was != self.hdr_until.is_some() {
+            Self::set_layer_hdr(layer, self.hdr_until.is_some());
+        }
+    }
+
+    /// Stream Tube patch (mac-hdr): a pipeline only draws into the format it was built for.
+    fn use_pipelines_for(&mut self, format: MTLPixelFormat) -> Result<()> {
+        if self.pipelines.format == format {
+            return Ok(());
+        }
+        let next = match self.spare_pipelines.take() {
+            Some(spare) if spare.format == format => spare,
+            _ => WindowPipelines::new(&self.device, &self.library, format)?,
+        };
+        self.spare_pipelines = Some(mem::replace(&mut self.pipelines, next));
+        Ok(())
     }
 
     /// Creates a new headless MetalRenderer for offscreen rendering without a window.
@@ -349,71 +426,8 @@ impl MetalRenderer {
             MTLPixelFormat::BGRA8Unorm,
             PATH_SAMPLE_COUNT,
         )?;
-        let path_sprites_pipeline_state = build_path_sprite_pipeline_state(
-            &device,
-            &library,
-            "path_sprites",
-            "path_sprite_vertex",
-            "path_sprite_fragment",
-            DRAWABLE_FORMAT,
-        )?;
-        let shadows_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "shadows",
-            "shadow_vertex",
-            "shadow_fragment",
-            DRAWABLE_FORMAT,
-        )?;
-        let quads_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "quads",
-            "quad_vertex",
-            "quad_fragment",
-            DRAWABLE_FORMAT,
-        )?;
-        let underlines_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "underlines",
-            "underline_vertex",
-            "underline_fragment",
-            DRAWABLE_FORMAT,
-        )?;
-        let monochrome_sprites_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "monochrome_sprites",
-            "monochrome_sprite_vertex",
-            "monochrome_sprite_fragment",
-            DRAWABLE_FORMAT,
-        )?;
-        let polychrome_sprites_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "polychrome_sprites",
-            "polychrome_sprite_vertex",
-            "polychrome_sprite_fragment",
-            DRAWABLE_FORMAT,
-        )?;
-        let surfaces_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "surfaces",
-            "surface_vertex",
-            "surface_fragment",
-            DRAWABLE_FORMAT,
-        )?;
-        // Stream Tube patch (mac-hdr)
-        let hdr_surfaces_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "hdr_surfaces",
-            "surface_vertex",
-            "hdr_surface_fragment",
-            DRAWABLE_FORMAT,
-        )?;
+        // Stream Tube patch (mac-hdr): one set of pipelines per drawable format
+        let pipelines = WindowPipelines::new(&device, &library, SDR_FORMAT)?;
 
         let command_queue = device.newCommandQueue().context("creating command queue")?;
         let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
@@ -445,14 +459,10 @@ impl MetalRenderer {
             opaque,
             command_queue,
             paths_rasterization_pipeline_state,
-            path_sprites_pipeline_state,
-            shadows_pipeline_state,
-            quads_pipeline_state,
-            underlines_pipeline_state,
-            monochrome_sprites_pipeline_state,
-            polychrome_sprites_pipeline_state,
-            surfaces_pipeline_state,
-            hdr_surfaces_pipeline_state,
+            library,
+            pipelines,
+            spare_pipelines: None,
+            hdr_until: None,
             unit_vertices,
             instance_buffer_pool,
             sprite_atlas,
@@ -623,6 +633,7 @@ impl MetalRenderer {
                 return;
             }
         };
+        self.choose_layer_format(&layer, scene); // Stream Tube patch (mac-hdr)
         let drawable = match &mut self.display_link_mode {
             DisplayLinkMode::Attached { drawable } => {
                 let Some(drawable) = drawable.take() else {
@@ -872,6 +883,7 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        self.use_pipelines_for(texture.pixelFormat())?; // Stream Tube patch (mac-hdr)
         let command_queue = self.command_queue.clone();
         let command_buffer = command_queue
             .commandBuffer()
@@ -1064,7 +1076,7 @@ impl MetalRenderer {
             return;
         }
 
-        command_encoder.setRenderPipelineState(&self.shadows_pipeline_state);
+        command_encoder.setRenderPipelineState(&self.pipelines.shadows);
         // SAFETY: Six unit vertices and the scene's shadow range match the uploaded shader layouts and slots.
         // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
         unsafe {
@@ -1109,7 +1121,7 @@ impl MetalRenderer {
             return;
         }
 
-        command_encoder.setRenderPipelineState(&self.quads_pipeline_state);
+        command_encoder.setRenderPipelineState(&self.pipelines.quads);
         // SAFETY: Six unit vertices and the scene's quad range match the uploaded shader layouts and slots.
         // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
         unsafe {
@@ -1158,7 +1170,7 @@ impl MetalRenderer {
             .as_ref()
             .context("missing path intermediate texture")?;
 
-        command_encoder.setRenderPipelineState(&self.path_sprites_pipeline_state);
+        command_encoder.setRenderPipelineState(&self.pipelines.path_sprites);
         // SAFETY: The shader slots match the unit vertices, copied viewport, and retained path texture.
         // The preceding render pass writes this tracked texture before it is sampled.
         unsafe {
@@ -1231,7 +1243,7 @@ impl MetalRenderer {
             return;
         }
 
-        command_encoder.setRenderPipelineState(&self.underlines_pipeline_state);
+        command_encoder.setRenderPipelineState(&self.pipelines.underlines);
         // SAFETY: Six unit vertices and the scene's underline range match the uploaded shader layouts and slots.
         // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
         unsafe {
@@ -1284,7 +1296,7 @@ impl MetalRenderer {
             DevicePixels(texture.width() as i32),
             DevicePixels(texture.height() as i32),
         );
-        command_encoder.setRenderPipelineState(&self.monochrome_sprites_pipeline_state);
+        command_encoder.setRenderPipelineState(&self.pipelines.monochrome_sprites);
         // SAFETY: The scene's sprite range, six unit vertices, and copied sizes match the shader layouts and slots.
         // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
         unsafe {
@@ -1346,7 +1358,7 @@ impl MetalRenderer {
             DevicePixels(texture.width() as i32),
             DevicePixels(texture.height() as i32),
         );
-        command_encoder.setRenderPipelineState(&self.polychrome_sprites_pipeline_state);
+        command_encoder.setRenderPipelineState(&self.pipelines.polychrome_sprites);
         // SAFETY: The scene's sprite range, six unit vertices, and copied sizes match the shader layouts and slots.
         // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
         unsafe {
@@ -1402,7 +1414,7 @@ impl MetalRenderer {
             return Ok(());
         }
 
-        command_encoder.setRenderPipelineState(&self.surfaces_pipeline_state);
+        command_encoder.setRenderPipelineState(&self.pipelines.surfaces);
         // SAFETY: The unit vertices, SurfaceBounds instances, and copied viewport match the shader layouts and slots.
         // Metal retains the buffers, and writer.finish publishes CPU writes before submission.
         unsafe {
@@ -1470,7 +1482,7 @@ impl MetalRenderer {
                 let texture = plane_texture(0, MTLPixelFormat::RGBA16Float)?;
                 let metal_texture =
                     CVMetalTextureGetTexture(&texture).context("retrieving HDR Metal texture")?;
-                command_encoder.setRenderPipelineState(&self.hdr_surfaces_pipeline_state);
+                command_encoder.setRenderPipelineState(&self.pipelines.hdr_surfaces);
                 // SAFETY: as below, with the one texture in the luma slot.
                 unsafe {
                     command_encoder.setVertexBytes_length_atIndex(
@@ -1491,7 +1503,7 @@ impl MetalRenderer {
                     );
                 }
                 surface_textures.push(texture);
-                command_encoder.setRenderPipelineState(&self.surfaces_pipeline_state);
+                command_encoder.setRenderPipelineState(&self.pipelines.surfaces);
                 continue;
             }
             let y_texture = plane_texture(0, MTLPixelFormat::R8Unorm)?;
