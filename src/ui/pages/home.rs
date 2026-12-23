@@ -15,6 +15,10 @@ const MUSIC: &str = "music:";
 const MUSIC_CHIP: usize = 1;
 /// Marks continuations of the home feed loaded with the browser sign-in.
 const WEB: &str = "web:";
+/// home-more (fork feature): the feed built here from the history goes on (`recommend::more`).
+const LOCAL: &str = "local:";
+/// home-more (fork feature): failed next pages in a row before the feed stops asking.
+const MAX_FAILURES: u32 = 5;
 
 /// Videos at the top of the last home load. A refresh moves them down so it
 /// actually shows something new (YouTube returns much the same first page).
@@ -177,6 +181,8 @@ pub struct HomePage {
     items: Load<Arc<Vec<Item>>>,
     continuation: Option<String>,
     loading_more: bool,
+    /// home-more (fork feature): next pages that failed in a row
+    failures: u32,
     scroll: ListState,
     chip_scroll: ScrollHandle,
     rows: Arc<Vec<FeedRow>>,
@@ -276,6 +282,7 @@ impl HomePage {
             items: Load::Loading,
             continuation: None,
             loading_more: false,
+            failures: 0,
             scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             chip_scroll: ScrollHandle::new(),
             rows: Arc::default(),
@@ -296,6 +303,7 @@ impl HomePage {
         self.items = Load::Loading;
         self.continuation = None;
         self.loading_more = false;
+        self.failures = 0;
         self.scroll.reset(0);
         self.rows = Arc::default();
         self.serial += 1;
@@ -358,7 +366,7 @@ impl HomePage {
                             }
                             picks = out;
                         }
-                        return Ok((freshen(picks), None));
+                        return Ok((freshen(picks), Some(LOCAL.into()))); // home-more (fork feature)
                     }
                 }
                 if chip == RECENT {
@@ -441,8 +449,13 @@ impl HomePage {
                         let settled = shown_at.elapsed() > std::time::Duration::from_secs(8);
                         if !(from_cache && (scrolled || settled)) {
                             this.items = Load::Ready(Arc::new(items));
-                            this.continuation = cont;
+                        } else if let Some(shown) = this.items.ready_mut() {
+                            // home-more (fork feature): the new feed goes on below the cached
+                            // one, which used to be all there was to scroll through
+                            let more = unique(items, shown);
+                            Arc::make_mut(shown).extend(more);
                         }
+                        this.continuation = cont;
                     }
                     Err(_) if from_cache => {}
                     Err(e) => this.items = Load::Error(e.to_string()),
@@ -460,8 +473,19 @@ impl HomePage {
             return;
         };
         let serial = self.serial;
+        // home-more (fork feature)
+        let shown: Vec<VideoItem> = if tok == LOCAL {
+            self.items.ready().into_iter().flat_map(|items| items.iter()).filter_map(|i| i.as_video().cloned()).collect()
+        } else {
+            Vec::new()
+        };
         cx.spawn(async move |this, cx| {
             let res = blocking(move || {
+                if tok == LOCAL {
+                    let items = crate::recommend::more(&shown)?;
+                    let continuation = (!items.is_empty()).then(|| LOCAL.to_string());
+                    return Ok(Page { items, continuation });
+                }
                 if let Some(t) = tok.strip_prefix(WEB) {
                     return crate::api::web::browse_continue(t).map(|mut p| {
                         p.continuation = p.continuation.map(|c| format!("{WEB}{c}"));
@@ -487,6 +511,24 @@ impl HomePage {
                 if this.serial != serial {
                     return;
                 }
+                // home-more (fork feature): one failed request used to end the feed for
+                // good; wait a little longer each time, then ask again
+                if res.is_err() && this.failures + 1 < MAX_FAILURES {
+                    this.failures += 1;
+                    let wait = std::time::Duration::from_secs(2 * this.failures as u64);
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(wait).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.serial == serial {
+                                this.loading_more = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                this.failures = 0;
                 this.loading_more = false;
                 if let Ok(p) = res {
                     if let Some(items) = this.items.ready_mut() {
