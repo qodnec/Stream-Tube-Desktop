@@ -161,8 +161,7 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
                 }
             }
             let mut vision_err = match vision {
-                // 8k (fork feature): the Apple clients' HLS manifests stop at 2160p
-                Ok(info) => return Ok(with_above_4k(video_id, info)),
+                Ok(info) => return Ok(info),
                 Err(e) => e,
             };
             if signed_in {
@@ -223,22 +222,72 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
 }
 
 /// 8k (fork feature): YouTube's HLS manifests for the Apple clients top out at
-/// 2160p, so a video that reaches 2160p there may have 4320p (8K) too. Android VR
-/// returns the adaptive formats, 8K AV1 HDR included: when it has more than
-/// 2160p, it is used instead, so the quality menu offers 8K. Otherwise, or if it
-/// fails, the HLS answer is kept.
-fn with_above_4k(video_id: &str, info: StreamInfo) -> StreamInfo {
-    if info.is_live || !reaches_4k_ceiling(&info) {
-        return info;
+/// 2160p, so a video that reaches 2160p there may have 4320p (8K) too.
+pub fn may_have_above_4k(info: &StreamInfo) -> bool {
+    info.hls_only && !info.is_live && reaches_4k_ceiling(info)
+}
+
+/// 8k (fork feature): the formats above 2160p, with sound, or None. Slow (several
+/// seconds): called in the background while the video already plays at up to 2160p.
+/// Android VR says quickly whether there are any, but YouTube cuts its files off
+/// after the opening part (no PO token), which froze playback there; yt-dlp's are
+/// whole. YouTube also refuses fresh URLs for some seconds, so this returns only
+/// once both files are served up to their end.
+pub fn above_4k(video_id: &str) -> Option<StreamInfo> {
+    let found = above_4k_cache().lock().get(video_id).filter(|(_, t)| t.elapsed() < CACHE_TTL).map(|(i, _)| i.clone());
+    if found.is_some() {
+        return found;
     }
-    match android_vr(video_id) {
-        Ok(vr) if top_height(&vr) > 2160 && !vr.audio.is_empty() => {
-            if crate::perf::on() {
-                eprintln!("[streams] {video_id}: Android VR has {}p, above the HLS 2160p", top_height(&vr));
-            }
-            vr
+    if !android_vr(video_id).is_ok_and(|vr| top_height(&vr) > 2160) {
+        return None;
+    }
+    let info = only_above_4k(ytdlp_streams(video_id).ok()?)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    // one file of each kind stands for the others: they come from the same answer
+    let served = [info.video.iter().max_by_key(|f| fmt_class(f))?, info.audio.iter().max_by_key(|f| f.bitrate)?]
+        .into_iter()
+        .all(|f| served_to_the_end(f, deadline));
+    if crate::perf::on() {
+        eprintln!("[streams] {video_id}: {}p found, served whole: {served}", top_height(&info));
+    }
+    if !served {
+        return None;
+    }
+    let mut c = above_4k_cache().lock();
+    c.retain(|_, (_, t)| t.elapsed() < CACHE_TTL);
+    c.insert(video_id.to_string(), (info.clone(), std::time::Instant::now()));
+    Some(info)
+}
+
+fn above_4k_cache() -> &'static parking_lot::Mutex<Cache> {
+    static C: std::sync::OnceLock<parking_lot::Mutex<Cache>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn only_above_4k(mut info: StreamInfo) -> Option<StreamInfo> {
+    info.video.retain(|f| fmt_class(f) > 2160);
+    info.muxed.clear();
+    info.hls_url = None;
+    info.hls_only = false;
+    (!info.video.is_empty() && !info.audio.is_empty()).then_some(info)
+}
+
+/// Whether YouTube hands out the last byte of a file, asking until `deadline`.
+fn served_to_the_end(f: &StreamFormat, deadline: std::time::Instant) -> bool {
+    let Some(last) = f.content_length.and_then(|n| n.checked_sub(1)) else { return false };
+    loop {
+        let r = crate::player::proxy::agent(&f.url)
+            .get(&f.url)
+            .header("User-Agent", http::BROWSER_UA)
+            .header("Range", &format!("bytes={last}-{last}"))
+            .call();
+        if r.is_ok_and(|r| r.status().as_u16() == 206) {
+            return true;
         }
-        _ => info,
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
 
@@ -277,10 +326,12 @@ fn cache_put(id: &str, info: &StreamInfo) {
 /// Forgets every resolved stream (after switching the playback client).
 pub fn clear_cache() {
     cache().lock().clear();
+    above_4k_cache().lock().clear();
 }
 
 pub fn invalidate(id: &str) {
     cache().lock().remove(id);
+    above_4k_cache().lock().remove(id);
 }
 
 fn inflight_lock(id: &str) -> std::sync::Arc<parking_lot::Mutex<()>> {
@@ -1745,6 +1796,39 @@ mod tests {
         assert!(!super::reaches_4k_ceiling(&info(&[720, 1080])));
         assert!(!super::reaches_4k_ceiling(&info(&[])));
         assert_eq!(super::top_height(&info(&[1440, 4320, 2160])), 4320);
+        let hls = |live| StreamInfo { hls_only: true, is_live: live, ..info(&[1080, 2160]) };
+        assert!(super::may_have_above_4k(&hls(false)));
+        assert!(!super::may_have_above_4k(&hls(true)));
+        // other sources already list everything they have
+        assert!(!super::may_have_above_4k(&info(&[1080, 2160])));
+    }
+
+    #[test]
+    fn the_8k_source_holds_only_8k_and_needs_sound() {
+        let fmt = |height: u32| StreamFormat { height, width: height * 16 / 9, ..Default::default() };
+        let full = StreamInfo {
+            video: vec![fmt(1080), fmt(4320), fmt(2160)],
+            audio: vec![fmt(0)],
+            muxed: vec![fmt(360)],
+            hls_url: Some("https://example.invalid/m.m3u8".into()),
+            ..Default::default()
+        };
+        let kept = super::only_above_4k(full.clone()).unwrap();
+        assert_eq!(kept.video.iter().map(|f| f.height).collect::<Vec<_>>(), [4320]);
+        assert!(kept.muxed.is_empty() && kept.hls_url.is_none());
+        assert!(super::only_above_4k(StreamInfo { audio: vec![], ..full.clone() }).is_none());
+        assert!(super::only_above_4k(StreamInfo { video: vec![fmt(2160)], ..full }).is_none());
+    }
+
+    /// 8k (fork feature): VID=<id with 8K> cargo test live_above_4k -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_above_4k() {
+        let id = std::env::var("VID").unwrap_or_else(|_| "EJr3uAQwGek".into());
+        assert!(super::may_have_above_4k(&get_streams(&id).unwrap()));
+        let t = std::time::Instant::now();
+        let info = super::above_4k(&id).expect("8K served to the end");
+        println!("{id}: {}p after {:?}", super::top_height(&info), t.elapsed());
     }
 
     /// Per-client inventory and playback choice: VID=<id> cargo test repro_no_audio -- --ignored --nocapture

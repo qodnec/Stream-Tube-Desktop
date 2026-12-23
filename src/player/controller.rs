@@ -120,6 +120,8 @@ pub struct Player {
     pub init_error: Option<String>,
     pub video: Option<VideoItem>,
     pub streams: Option<Arc<StreamInfo>>,
+    /// 8k (fork feature): the video's formats above 2160p, once found (see `look_above_4k`)
+    above_4k: Option<Arc<StreamInfo>>,
     pub loading: bool,
     pub playback_ready: bool,
     pub error: Option<String>,
@@ -446,6 +448,7 @@ impl Player {
             fallback_tried: false,
             live_rejoins: 0,
             streams_fetched_at: None,
+            above_4k: None,
             paused_since: None,
             stale_recovery_tried: false,
             frame_progress: None,
@@ -1468,6 +1471,7 @@ impl Player {
         self.fallback_tried = false;
         self.live_rejoins = 0;
         self.streams_fetched_at = None;
+        self.above_4k = None;
         self.paused_since = None;
         self.stale_recovery_tried = false;
         self.recovering_picture = false;
@@ -1610,6 +1614,7 @@ impl Player {
                             .unwrap_or(s.default_speed);
                         p.speed = speed;
                         p.load_current(resume, true, cx);
+                        p.look_above_4k(resume, cx);
                     }
                     Err(e) => {
                         let e = e.to_string();
@@ -1625,6 +1630,47 @@ impl Player {
             });
         })
         .detach();
+    }
+
+    /// 8k (fork feature): what plays at the chosen quality: `above_4k` when more than
+    /// 2160p was picked and is there, else `streams`.
+    fn playing_streams(&self) -> Option<&Arc<StreamInfo>> {
+        self.above_4k.as_ref().filter(|_| self.quality > 2160 && !self.recovering_picture).or(self.streams.as_ref())
+    }
+
+    /// 8k (fork feature): looks for formats above 2160p while the video plays, and
+    /// moves to them when that quality is already chosen.
+    fn look_above_4k(&mut self, resume: Option<f64>, cx: &mut Context<Self>) {
+        self.above_4k = None;
+        if !self.streams.as_ref().is_some_and(|i| streams::may_have_above_4k(i)) || self.video.as_ref().is_none_or(|v| v.is_short) {
+            return;
+        }
+        let Some(id) = self.video.as_ref().map(|v| v.id.clone()) else { return };
+        let serial = self.load_serial;
+        cx.spawn(async move |this, cx| {
+            let Some(info) = blocking(move || streams::above_4k(&id)).await else { return };
+            let _ = this.update(cx, |p, cx| {
+                if p.load_serial != serial {
+                    return;
+                }
+                p.above_4k = Some(Arc::new(info));
+                if p.quality > 2160 && !p.audio_only && !p.eof {
+                    let at = if p.time > 0.0 { Some(p.time) } else { resume };
+                    p.load_current(at, true, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 8k (fork feature): when formats above 2160p fail, carries on at 2160p.
+    fn leave_above_4k(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.quality <= 2160 || self.above_4k.take().is_none() {
+            return false;
+        }
+        self.load_current((self.time > 0.5).then_some(self.time), true, cx);
+        true
     }
 
     /// Fetches end-screen cards for the current video (#334).
@@ -1695,6 +1741,9 @@ impl Player {
 
     /// The built-in streams failed to open: fetch them again through yt-dlp.
     fn fallback_to_ytdlp(&mut self, cx: &mut Context<Self>) {
+        if self.leave_above_4k(cx) {
+            return;
+        }
         self.preloaded_until = 0.0;
         self.fallback_tried = true;
         let Some(id) = self.video.as_ref().map(|v| v.id.clone()) else { return };
@@ -1713,6 +1762,7 @@ impl Player {
                             p.storyboard = info.storyboard.clone();
                         }
                         p.streams = Some(Arc::new(info));
+                        p.above_4k = None;
                         p.load_current(resume, false, cx);
                     }
                     Err(e) => {
@@ -1746,7 +1796,7 @@ impl Player {
     /// The current video has an HDR format at or below the chosen quality.
     #[cfg(target_os = "macos")]
     pub fn offers_hdr(&self) -> bool {
-        let Some(info) = &self.streams else { return false };
+        let Some(info) = self.playing_streams() else { return false };
         let formats = if info.video.is_empty() { &info.muxed } else { &info.video };
         formats.iter().any(|f| f.dynamic_range == DynamicRange::Hdr && (self.quality == 0 || streams::fmt_class(f) <= self.quality))
     }
@@ -1851,6 +1901,8 @@ impl Player {
         // so refresh both filter chains before a new file starts.
         mpv.set("af", &audio_filter(&s.eq_preset, s.normalize_volume, info.loudness_db));
         mpv.set("vf", rotation_filter(self.rotation));
+        // 8k (fork feature)
+        let info = self.playing_streams().cloned().unwrap_or(info);
         let is_short = self.video.as_ref().is_some_and(|v| v.is_short) && !info.is_live;
         let preference = if self.recovering_picture { streams::VideoPreference::Compatible } else { streams::VideoPreference::Standard };
         // mac-hdr (fork feature): HDR stream and output when wanted
@@ -2153,10 +2205,8 @@ impl Player {
     }
 
     pub fn available_qualities(&self) -> Vec<u32> {
-        self.streams
-            .as_ref()
-            .map(|s| quality_options(s).into_iter().map(|(q, _)| q).collect())
-            .unwrap_or_default()
+        // 8k (fork feature): the formats above 2160p come first, being the highest
+        self.above_4k.iter().chain(&self.streams).flat_map(|s| quality_options(s)).map(|(q, _)| q).collect()
     }
 
     pub fn audio_tracks(&self) -> Vec<String> {
@@ -2184,9 +2234,10 @@ impl Player {
 
     /// Highest frame rate offered at a quality class, for the quality menu.
     pub fn quality_fps(&self, q: u32) -> f64 {
-        self.streams
-            .as_ref()
-            .and_then(|s| quality_options(s).into_iter().find(|(class, _)| *class == q).map(|(_, fps)| fps))
+        self.above_4k
+            .iter()
+            .chain(&self.streams)
+            .find_map(|s| quality_options(s).into_iter().find(|(class, _)| *class == q).map(|(_, fps)| fps))
             .unwrap_or(0.0)
     }
 
@@ -2197,7 +2248,7 @@ impl Player {
         let st = |k: &str| m.get_string(k).filter(|s| !s.is_empty());
         let mut out: Vec<(&'static str, String)> = Vec::new();
         if let Some(v) = &self.video {
-            let source = self.streams.as_ref().map(|s| s.source).unwrap_or("");
+            let source = self.playing_streams().map(|s| s.source).unwrap_or("");
             out.push(("Video ID", if source.is_empty() { v.id.clone() } else { tf!("{0}, via {1}", v.id, source) }));
             if v.is_short {
                 let bytes = super::shorts_preload::served_bytes(&v.id);
@@ -2333,7 +2384,7 @@ impl Player {
         // before showing the picture after a large jump through an HLS VOD.
         let buffered = t >= self.time && t <= self.cache_time;
         let remote_jump = (t - self.time).abs() >= 8.0 && !buffered
-            && self.streams.as_ref().is_some_and(|s| s.hls_only || s.is_live);
+            && self.playing_streams().is_some_and(|s| s.hls_only || s.is_live);
         self.seek(t, if remote_jump { "absolute+keyframes" } else { "absolute+exact" });
     }
 
@@ -2592,6 +2643,9 @@ impl Player {
     /// Refreshes stream URLs and reloads at the current position when playback
     /// stalls after a long pause or an expired googlevideo URL (#448).
     fn recover_stale_streams(&mut self, cx: &mut Context<Self>) {
+        if !self.streams_expired() && self.leave_above_4k(cx) {
+            return;
+        }
         let Some(id) = self.video.as_ref().map(|v| v.id.clone()) else { return };
         self.stale_recovery_tried = true;
         let is_live = self.streams.as_ref().is_some_and(|s| s.is_live);
@@ -2615,7 +2669,9 @@ impl Player {
                     Ok(info) => {
                         p.streams = Some(Arc::new(info));
                         p.streams_fetched_at = Some(Instant::now());
+                        p.above_4k = None;
                         p.load_current(resume, false, cx);
+                        p.look_above_4k(resume, cx);
                     }
                     Err(e) => {
                         p.loading = false;
@@ -2787,6 +2843,7 @@ impl Player {
         self.apply_ab_loop();
         self.video = None;
         self.streams = None;
+        self.above_4k = None;
         self.loading = false;
         self.fps = 0.0;
         self.autoplay_next = None;
