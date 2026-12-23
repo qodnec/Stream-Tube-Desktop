@@ -93,6 +93,10 @@ const BACK_CACHE_SIZE: &str = "12MiB";
 pub const CAPTION_MARGIN: u32 = 40;
 const CAPTION_SIDE_MARGIN: u32 = 48;
 
+/// How long a hidden window or background tab keeps decoding: turning video back on
+/// makes mpv fetch and buffer again, which also interrupts the sound (#427, #707).
+const STOP_VIDEO_AFTER: Duration = Duration::from_secs(60);
+
 pub struct Player {
     /// where captions sit above the bottom edge (see [`Player::set_caption_margin`])
     caption_margin: std::cell::Cell<u32>,
@@ -101,6 +105,9 @@ pub struct Player {
     mpv: Option<Arc<Mpv>>,
     engine_generation: u64,
     foreground: bool,
+    /// This player's tab has been in the background for a while, so its video is off.
+    tab_parked: bool,
+    park_generation: u64,
     in_pip: bool,
     /// the main window is minimized or hidden in the tray (see `set_window_hidden`)
     window_hidden: bool,
@@ -141,7 +148,7 @@ pub struct Player {
     old_frames: Vec<Arc<RenderImage>>,
     pub video_size: (f64, f64),
     pub segments: Vec<Segment>,
-    skipped: HashSet<String>,
+    skipped: SbSkips,
     pub sb_prompt: Option<Segment>,
     muted_by_sb: bool,
     /// when the ambient colour last changed (see `MpvEvent::Frame`)
@@ -234,6 +241,27 @@ pub(crate) fn tab_players(cx: &App) -> Vec<Entity<Player>> {
 /// How many videos back "previous" can go.
 const PLAYED_BEFORE_LIMIT: usize = 50;
 
+/// SponsorBlock segments that were already auto-skipped in this playthrough.
+/// Seeking back into one must not skip it again: that is how the "Unskip"
+/// toast lets the viewer watch what was cut. A loop or a replay starts a new
+/// playthrough and re-arms every segment (#607). An A-B repeat deliberately
+/// keeps the state: re-arming inside a section the viewer chose to repeat
+/// would skip it again on every pass and fight the loop.
+#[derive(Default)]
+struct SbSkips(HashSet<String>);
+
+impl SbSkips {
+    fn begin_playthrough(&mut self) {
+        self.0.clear();
+    }
+
+    /// Claims the segment for this playthrough, returning whether it should be
+    /// skipped now. A segment already claimed stays playable on later seeks.
+    fn claim(&mut self, uuid: &str) -> bool {
+        self.0.insert(uuid.to_string())
+    }
+}
+
 pub fn enqueue(v: VideoItem, cx: &mut App) {
     player(cx).update(cx, |p, cx| {
         if p.video.is_none() {
@@ -294,6 +322,22 @@ fn audio_filter(eq: &str, normalize: bool, loudness_db: Option<f64>) -> String {
 }
 
 #[cfg(test)]
+mod sponsorblock_skip_tests {
+    use super::SbSkips;
+
+    #[test]
+    fn a_new_playthrough_rearms_segments_that_were_skipped() {
+        let mut skips = SbSkips::default();
+        assert!(skips.claim("intro"));
+        // seeking back into the segment keeps it playable through "Unskip"
+        assert!(!skips.claim("intro"));
+        skips.begin_playthrough();
+        assert!(skips.claim("intro"));
+        assert!(!skips.claim("intro"));
+    }
+}
+
+#[cfg(test)]
 mod audio_filter_tests {
     use super::{audio_filter, eq_filter};
 
@@ -331,6 +375,8 @@ impl Player {
             mpv: None,
             engine_generation: 0,
             foreground: true,
+            tab_parked: false,
+            park_generation: 0,
             in_pip: false,
             window_hidden: false,
             hide_generation: 0,
@@ -365,7 +411,7 @@ impl Player {
             old_frames: Vec::new(),
             video_size: (16.0, 9.0),
             segments: Vec::new(),
-            skipped: HashSet::new(),
+            skipped: SbSkips::default(),
             sb_prompt: None,
             muted_by_sb: false,
             ambient_at: std::time::Instant::now(),
@@ -443,6 +489,22 @@ impl Player {
             crate::idle_inhibit::set_playing(cx, Some(false), None);
         }
         self.foreground = active;
+        self.park_generation = self.park_generation.wrapping_add(1);
+        if active {
+            self.tab_parked = false;
+        } else if !self.tab_parked {
+            let generation = self.park_generation;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(STOP_VIDEO_AFTER).await;
+                let _ = this.update(cx, |p, cx| {
+                    if p.park_generation == generation {
+                        p.tab_parked = true;
+                        p.update_video_output(cx);
+                    }
+                });
+            })
+            .detach();
+        }
         self.update_video_output(cx);
     }
 
@@ -472,7 +534,7 @@ impl Player {
     /// The picture is on screen somewhere: decoding and converting frames nobody
     /// sees (a background tab, a minimized or tray-hidden window) only costs CPU and GPU.
     fn video_visible(&self) -> bool {
-        (self.foreground && !self.window_hidden) || self.in_pip
+        (!self.tab_parked && !self.window_hidden) || self.in_pip
     }
 
     /// Background play with the window minimized or in the tray: audio goes on,
@@ -481,7 +543,6 @@ impl Player {
     /// turning video back on makes mpv refetch and rebuffer it, so a quick
     /// minimize and restore would otherwise stall on a black picture (#427).
     pub(crate) fn set_window_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
-        const STOP_VIDEO_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
         self.hide_generation = self.hide_generation.wrapping_add(1);
         if !hidden {
             if self.window_hidden {
@@ -585,6 +646,7 @@ impl Player {
             ("sub-font-size", "42"),
             ("sub-border-size", "2.5"),
             ("sub-auto", "no"),
+            ("sub-use-margins", "no"),
             ("osd-level", "0"),
             // software render path: convert colors only, never scale on the CPU
             ("zimg-fast", "yes"),
@@ -611,6 +673,7 @@ impl Player {
             "af".into(),
             audio_filter(&s.eq_preset, s.normalize_volume, self.streams.as_ref().and_then(|i| i.loudness_db)),
         ));
+        opts_owned.push(("vf".into(), rotation_filter(self.rotation).into()));
         // Embedded libmpv can have no default cache directory.
         let cache_dir = store::data_dir().join("playback-cache");
         let cache_dir = match std::fs::create_dir_all(&cache_dir) {
@@ -919,6 +982,7 @@ impl Player {
                     ("speed", PropValue::Double(s)) => self.speed = s,
                     ("volume", PropValue::Double(v)) => self.volume = v,
                     ("container-fps", PropValue::Double(f)) => self.fps = f,
+                    ("audio-device-list", PropValue::Str(_)) if self.video.is_some() => self.recover_audio(cx),
                     // a SponsorBlock mute segment isn't the user muting: keep `muted` the
                     // user's own choice, or leaving the segment never unmutes (#322)
                     ("mute", PropValue::Flag(m)) if !self.muted_by_sb => self.muted = m,
@@ -969,7 +1033,7 @@ impl Player {
             if let Some(report) = &self.history_report {
                 report.progress(self.time, true, true);
             }
-            self.seek_to(0.0);
+            self.seek_to_start();
             self.set_paused(false, cx);
             return;
         }
@@ -986,6 +1050,39 @@ impl Player {
         }
         cx.emit(PlayerEvent::Ended);
         self.sync_idle(cx);
+    }
+
+    /// A removed or private video doesn't hold up the rest of the queue: its message
+    /// shows for a moment, then the next one plays.
+    fn skip_unavailable(&mut self, cx: &mut Context<Self>) {
+        let Some(pos) = self.queue_pos.filter(|p| p + 1 < self.queue.len()) else { return };
+        let serial = self.load_serial;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |p, cx| {
+                if p.load_serial == serial && p.queue_pos == Some(pos) && p.error.is_some() {
+                    p.play_queue_index(pos + 1, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// mpv gives up on sound once the last output device is gone (headphones pulled
+    /// out of a PC without speakers). Start it again when a device is back (#507).
+    fn recover_audio(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // a device is listed a little before it can be opened
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let _ = this.update(cx, |p, _| {
+                let Some(mpv) = p.mpv.as_ref().filter(|_| p.video.is_some() && !p.loading) else { return };
+                if mpv.get_string("current-ao").is_none_or(|ao| ao.is_empty()) {
+                    mpv.set("aid", "auto");
+                    let _ = mpv.command(&["ao-reload"]);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn play_queue_index(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -1135,12 +1232,7 @@ impl Player {
     }
 
     pub fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
-        use rand::seq::SliceRandom;
-        let cur = self.queue_pos.and_then(|i| self.queue.get(i).cloned());
-        self.queue.shuffle(&mut rand::rng());
-        if let Some(c) = cur {
-            self.queue_pos = self.queue.iter().position(|v| v.id == c.id);
-        }
+        self.queue_pos = shuffle_from(&mut self.queue, self.queue_pos);
         self.queue_shuffle = true;
         self.queue_scroll_y = None;
         cx.emit(PlayerEvent::QueueChanged);
@@ -1250,8 +1342,7 @@ impl Player {
                 continue;
             }
             match action {
-                "skip" if !self.skipped.contains(&seg.uuid) => {
-                    self.skipped.insert(seg.uuid.clone());
+                "skip" if self.skipped.claim(&seg.uuid) => {
                     let back_to = seg.start;
                     self.seek_to(seg.end);
                     let server = s.sponsorblock_server.clone();
@@ -1381,6 +1472,9 @@ impl Player {
         let serial = self.load_serial;
         self.video = Some(video.clone());
         self.loading = true;
+        // a new video starts playing; pausing it while it loads is kept
+        mpv.set_flag("pause", false);
+        self.update_paused(false);
         self.error = None;
         self.time = 0.0;
         self.last_progress_save = 0.0;
@@ -1389,7 +1483,7 @@ impl Player {
         self.ab_a = None;
         self.ab_b = None;
         self.segments.clear();
-        self.skipped.clear();
+        self.skipped.begin_playthrough();
         self.sb_prompt = None;
         self.streams = None;
         self.storyboard = None;
@@ -1490,7 +1584,14 @@ impl Player {
                         p.streams_fetched_at = Some(Instant::now());
                         // default caption
                         let s = store::settings_snapshot();
-                        let resume = start.or_else(|| s.resume_playback.then(|| store::resume_position(&id)).flatten());
+                        // a live stream starts at the live edge, like youtube.com: never
+                        // where an earlier visit left it, which is minutes or hours behind
+                        let live = p.streams.as_ref().is_some_and(|i| i.is_live);
+                        let resume = if live {
+                            None
+                        } else {
+                            start.or_else(|| s.resume_playback.then(|| store::resume_position(&id)).flatten())
+                        };
                         p.caption = if s.captions_enabled {
                             p.streams.as_ref().and_then(|i| pick_caption(i, &s.captions_lang))
                         } else {
@@ -1505,11 +1606,15 @@ impl Player {
                             .or_else(|| s.last_speed.filter(|_| s.remember_speed))
                             .unwrap_or(s.default_speed);
                         p.speed = speed;
-                        p.load_current(resume, false, cx);
+                        p.load_current(resume, true, cx);
                     }
                     Err(e) => {
+                        let e = e.to_string();
                         p.loading = false;
-                        p.error = Some(e.to_string());
+                        if streams::is_unavailable(&e) {
+                            p.skip_unavailable(cx);
+                        }
+                        p.error = Some(e);
                     }
                 }
                 p.sync_idle(cx);
@@ -1739,9 +1844,10 @@ impl Player {
         }
         self.hold_picture = Some(mpv.presented_frames());
         let s = store::settings_snapshot();
-        // The static loudness offset belongs to this video, so refresh the
-        // filter chain before a new file starts; it costs no lookahead.
+        // The static loudness offset and per-video rotation belong to this video,
+        // so refresh both filter chains before a new file starts.
         mpv.set("af", &audio_filter(&s.eq_preset, s.normalize_volume, info.loudness_db));
+        mpv.set("vf", rotation_filter(self.rotation));
         let is_short = self.video.as_ref().is_some_and(|v| v.is_short) && !info.is_live;
         let preference = if self.recovering_picture { streams::VideoPreference::Compatible } else { streams::VideoPreference::Standard };
         // mac-hdr (fork feature): HDR stream and output when wanted
@@ -1798,7 +1904,7 @@ impl Player {
             return;
         };
         let was_paused = self.paused;
-        let mut opts = vec![format!("speed={}", self.speed), format!("video-rotate={}", self.rotation)];
+        let mut opts = vec![format!("speed={}", self.speed)];
         if self.recovering_picture {
             opts.push("hwdec=no".into());
         } else if info.hls_only && !info.is_live {
@@ -1965,7 +2071,7 @@ impl Player {
         self.apply_caption();
         if let Some(i) = idx {
             if let Some(c) = self.streams.as_ref().and_then(|s| s.captions.get(i)) {
-                let lang = strip_orig_suffix(&c.lang).split('-').next().unwrap_or("en").to_string();
+                let lang = caption_pref(&c.lang);
                 store::update_settings(|s| {
                     s.captions_enabled = true;
                     s.captions_lang = lang;
@@ -2027,6 +2133,9 @@ impl Player {
     }
 
     pub fn set_audio_track(&mut self, lang: Option<String>, cx: &mut Context<Self>) {
+        if self.audio_track == lang {
+            return;
+        }
         self.audio_track = lang;
         let t = self.time;
         self.load_current(Some(t), true, cx);
@@ -2152,7 +2261,7 @@ impl Player {
             if let Some(video) = &self.video {
                 self.history_report = crate::api::web::PlaybackReport::new(video.id.clone(), self.load_serial);
             }
-            self.seek_to(0.0);
+            self.seek_to_start();
             self.set_paused(false, cx);
             return;
         }
@@ -2207,6 +2316,13 @@ impl Player {
 
     pub fn seek_to(&mut self, t: f64) {
         self.seek(t, "absolute+exact");
+    }
+
+    /// Replays the current video from the start as a new playthrough, so
+    /// SponsorBlock segments may auto-skip again. Plain seeks deliberately do not.
+    pub(crate) fn seek_to_start(&mut self) {
+        self.skipped.begin_playthrough();
+        self.seek_to(0.0);
     }
 
     pub fn seek_interactive(&mut self, t: f64) {
@@ -2517,9 +2633,18 @@ impl Player {
     }
 
     pub fn set_rotation(&mut self, degrees: u16) {
+        let degrees = degrees % 360;
+        if self.rotation == degrees {
+            return;
+        }
         self.rotation = degrees;
+        self.auto_crop = Default::default();
         if let Some(mpv) = &self.mpv {
-            mpv.set("video-rotate", &degrees.to_string());
+            mpv.set("vf", rotation_filter(degrees));
+            if self.paused && !self.loading && !self.is_live() {
+                let _ = mpv.command(&["seek", "0", "relative+exact"]);
+            }
+            mpv.redraw();
         }
     }
 
@@ -2629,14 +2754,17 @@ impl Player {
         if let Some(m) = &self.mpv {
             let dir = dirs::picture_dir().unwrap_or_else(std::env::temp_dir).join("Stream Tube");
             let _ = std::fs::create_dir_all(&dir);
-            let name = format!(
-                "{}-{}.png",
-                self.video.as_ref().map(|v| v.id.as_str()).unwrap_or("frame"),
-                self.time as u64
-            );
-            let path = dir.join(name);
-            let _ = m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
-            toast(cx, tf!("Screenshot saved to {0}", path.display()));
+            let name = format!("{}-{}", self.video.as_ref().map(|v| v.id.as_str()).unwrap_or("frame"), self.time as u64);
+            // several shots within one second each keep their own file
+            let path = std::iter::once(format!("{name}.png"))
+                .chain((2..).map(|n| format!("{name}-{n}.png")))
+                .map(|n| dir.join(n))
+                .find(|p| !p.exists())
+                .unwrap_or_else(|| dir.join(format!("{name}.png")));
+            match m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]) {
+                Ok(_) => toast(cx, tf!("Screenshot saved to {0}", path.display())),
+                Err(e) => toast(cx, tf!("Couldn't save the screenshot: {0}", e)),
+            }
         }
     }
 
@@ -2736,6 +2864,32 @@ fn average_rgb(px: &[[u8; 3]]) -> Option<Rgba> {
     }
     let f = |v: u64| ((v as f32 / px.len() as f32) / 255.0 * 1.25).min(1.0);
     Some(Rgba { r: f(sum[0]), g: f(sum[1]), b: f(sum[2]), a: 1.0 })
+}
+
+/// Shuffles a queue with the playing item moved to the front, so everything else
+/// is still ahead of it. Returns where the playing item is now.
+fn shuffle_from<T>(queue: &mut [T], playing: Option<usize>) -> Option<usize> {
+    use rand::seq::SliceRandom;
+    let playing = playing.filter(|i| *i < queue.len());
+    if let Some(i) = playing {
+        queue.swap(0, i);
+    }
+    queue[usize::from(playing.is_some())..].shuffle(&mut rand::rng());
+    playing.map(|_| 0)
+}
+
+/// The language to remember when a caption track is chosen: the regional one when
+/// Settings offers it (Traditional Chinese isn't Simplified), else its base language.
+fn caption_pref(track: &str) -> String {
+    let code = strip_orig_suffix(track);
+    let known = |c: &str| crate::locale::CAPTION_LANGUAGES.iter().find(|(l, _)| l.eq_ignore_ascii_case(c)).map(|(l, _)| l.to_string());
+    known(code)
+        .or_else(|| match code.to_ascii_lowercase().as_str() {
+            "zh-hant" => known("zh-TW"),
+            "zh-hans" => known("zh-CN"),
+            _ => None,
+        })
+        .unwrap_or_else(|| code.split('-').next().filter(|b| !b.is_empty()).unwrap_or("en").to_string())
 }
 
 fn strip_orig_suffix(code: &str) -> &str {
@@ -3086,13 +3240,23 @@ pub const CAPTION_SIZE_MAX: u32 = 64;
 const CAPTION_SIZE_REFERENCE: u32 = 40;
 
 pub fn caption_size_at(frac: f32) -> u32 {
-    let span = (CAPTION_SIZE_MAX - CAPTION_SIZE_MIN) as f32;
-    CAPTION_SIZE_MIN + (frac.clamp(0.0, 1.0) * span).round() as u32
+    let frac = frac.clamp(0.0, 1.0);
+    if frac <= 0.5 {
+        let span = (CAPTION_SIZE_REFERENCE - CAPTION_SIZE_MIN) as f32;
+        CAPTION_SIZE_MIN + (frac * 2.0 * span).round() as u32
+    } else {
+        let span = (CAPTION_SIZE_MAX - CAPTION_SIZE_REFERENCE) as f32;
+        CAPTION_SIZE_REFERENCE + ((frac - 0.5) * 2.0 * span).round() as u32
+    }
 }
 
 pub fn caption_size_frac(size: u32) -> f32 {
     let size = size.clamp(CAPTION_SIZE_MIN, CAPTION_SIZE_MAX);
-    (size - CAPTION_SIZE_MIN) as f32 / (CAPTION_SIZE_MAX - CAPTION_SIZE_MIN) as f32
+    if size <= CAPTION_SIZE_REFERENCE {
+        (size - CAPTION_SIZE_MIN) as f32 / (2.0 * (CAPTION_SIZE_REFERENCE - CAPTION_SIZE_MIN) as f32)
+    } else {
+        0.5 + (size - CAPTION_SIZE_REFERENCE) as f32 / (2.0 * (CAPTION_SIZE_MAX - CAPTION_SIZE_REFERENCE) as f32)
+    }
 }
 
 pub fn caption_size_percent(size: u32) -> u32 {
@@ -3263,15 +3427,39 @@ fn rotation_for_video(current_id: Option<&str>, next_id: &str, rotation: u16) ->
     if current_id == Some(next_id) { rotation } else { 0 }
 }
 
+/// mpv `vf` chain for per-video rotation.
+///
+/// Stream Tube renders through libmpv's software render API (`"sw"`), whose
+/// `libswscale` path does not apply VO-level `video-rotate`. Rotating in `vf`
+/// transforms the decoded frame before rendering, updates `dwidth`/`dheight`
+/// for aspect layout, and keeps subtitles upright.
+fn rotation_filter(degrees: u16) -> &'static str {
+    match degrees % 360 {
+        90 => "transpose=1",
+        180 => "hflip,vflip",
+        270 => "transpose=2",
+        _ => "",
+    }
+}
+
 #[cfg(test)]
 mod rotation_tests {
-    use super::rotation_for_video;
+    use super::{rotation_filter, rotation_for_video};
 
     #[test]
     fn rotation_belongs_to_the_current_video() {
         assert_eq!(rotation_for_video(Some("a"), "a", 270), 270);
         assert_eq!(rotation_for_video(Some("a"), "b", 270), 0);
         assert_eq!(rotation_for_video(None, "b", 270), 0);
+    }
+
+    #[test]
+    fn rotation_maps_to_mpv_video_filters() {
+        assert_eq!(rotation_filter(0), "");
+        assert_eq!(rotation_filter(90), "transpose=1");
+        assert_eq!(rotation_filter(180), "hflip,vflip");
+        assert_eq!(rotation_filter(270), "transpose=2");
+        assert_eq!(rotation_filter(360), "");
     }
 }
 
@@ -3621,5 +3809,33 @@ mod caption_align_tests {
         assert_eq!(Settings::default().caption_align, "center");
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.caption_align, "center");
+    }
+}
+
+#[cfg(test)]
+mod queue_and_caption_tests {
+    use super::{caption_pref, shuffle_from};
+
+    #[test]
+    fn shuffling_leaves_every_other_video_ahead_of_the_playing_one() {
+        for playing in 0..6 {
+            let mut q: Vec<u32> = (0..6).collect();
+            assert_eq!(shuffle_from(&mut q, Some(playing)), Some(0));
+            assert_eq!(q[0] as usize, playing);
+            q.sort();
+            assert_eq!(q, (0..6).collect::<Vec<_>>());
+        }
+        assert_eq!(shuffle_from(&mut Vec::<u32>::new(), Some(3)), None);
+        assert_eq!(shuffle_from(&mut [1, 2], None), None);
+    }
+
+    #[test]
+    fn a_chosen_caption_track_keeps_its_region() {
+        assert_eq!(caption_pref("zh-TW"), "zh-TW");
+        assert_eq!(caption_pref("zh-Hant"), "zh-TW");
+        assert_eq!(caption_pref("pt-pt"), "pt-PT");
+        assert_eq!(caption_pref("en-orig"), "en");
+        assert_eq!(caption_pref("en-nP7-2PuUl7o"), "en");
+        assert_eq!(caption_pref("pt-BR"), "pt");
     }
 }

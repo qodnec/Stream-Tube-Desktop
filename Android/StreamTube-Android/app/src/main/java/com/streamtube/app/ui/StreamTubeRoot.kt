@@ -57,6 +57,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
+import com.streamtube.app.ui.components.pressScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -97,6 +99,8 @@ import com.streamtube.app.ui.screens.subscriptions.SubscriptionsScreen
 import com.streamtube.app.ui.screens.watch.PlayerSheet
 import com.streamtube.app.ui.screens.watch.PlayerSheetState
 import com.streamtube.app.ui.screens.watch.VideoSurface
+import com.streamtube.app.ui.theme.OverVideoTheme
+import com.streamtube.app.ui.theme.StatusBarOverVideo
 import com.streamtube.app.ui.theme.StreamTubeTheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -123,7 +127,8 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
     StreamTubeTheme(settings) {
         val context = LocalContext.current
         val nav = rememberNavController()
-        val sheet = remember { PlayerSheetState() }
+        val screenWidth = LocalConfiguration.current.screenWidthDp
+        val sheet = remember { PlayerSheetState(screenWidth) }
         val snackbar = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
         var menuFor by remember { mutableStateOf<MenuTarget?>(null) }
@@ -258,8 +263,15 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
             val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val barHeight = if (showBottomBar) 56.dp + navInset else navInset
             val p = if (hasPlayer) sheet.progress.value else 0f
+            // Shorts is dark with its bottom bar in either theme, and the open player has black behind the status bar.
+            val inShorts = dest != null && (dest.hasRoute<ShortsRoute>() || dest.hasRoute<ShortsViewerRoute>())
+            val playerOpen by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.value > 0.5f } }
+            StatusBarOverVideo(settings, overVideo = inShorts || (hasPlayer && playerOpen), navBarToo = inShorts && !(hasPlayer && playerOpen))
+            // Shorts has no mini player over it, as on YouTube. It's back on the next page.
+            val minimized by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.targetValue < 0.5f && sheet.progress.value < 0.02f } }
+            val showPlayer = hasPlayer && !(inShorts && minimized)
             // The floating mini player sits over the page, as on YouTube; the docked bar takes its own row.
-            val miniSpace = if (hasPlayer && !sheet.fullscreen && settings.miniPlayerStyle != "youtube") 64.dp else 0.dp
+            val miniSpace = if (showPlayer && !sheet.fullscreen && settings.miniPlayerStyle != "youtube") 64.dp else 0.dp
 
             val tabs = buildList {
                 add(Tab(HomeRoute, R.string.nav_home, AppIcons.HomeOutlined, AppIcons.Home))
@@ -316,7 +328,7 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
                 }
 
                 // Bottom navigation slides away as the player opens.
-                if (showBottomBar && !sheet.fullscreen) {
+                if (showBottomBar && !sheet.fullscreen) OverVideoTheme(settings, active = inShorts) {
                     Column(
                         Modifier.align(Alignment.BottomStart).fillMaxWidth().offset(y = barHeight * p)
                             .background(MaterialTheme.colorScheme.background)
@@ -356,7 +368,7 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
                     }
                 }
 
-                if (hasPlayer) {
+                if (showPlayer) {
                     PlayerSheet(
                         manager, sheet, bottomBarHeight = barHeight,
                         onDownload = { playerState.current?.let { downloadFor = it } },
@@ -428,7 +440,7 @@ private fun AppUpdateDialog(
                     if (release.notes.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            release.notes.take(400),
+                            com.streamtube.app.data.update.AppUpdater.plainNotes(release.notes),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 8,
@@ -481,12 +493,23 @@ private fun AppUpdateDialog(
 
 @Composable
 private fun BottomItem(tab: Tab, selected: Boolean, showLabel: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    // Becoming the selected tab gives the icon a small pop, as the filled icon comes in.
+    val pop = remember { androidx.compose.animation.core.Animatable(1f) }
+    var first by remember { mutableStateOf(true) }
+    LaunchedEffect(selected) {
+        if (selected && !first) {
+            pop.snapTo(0.82f)
+            pop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.42f, stiffness = 500f))
+        }
+        first = false
+    }
     Column(
-        modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = androidx.compose.material3.ripple(bounded = false, radius = 36.dp), onClick = onClick),
+        modifier.fillMaxSize().clickable(interactionSource = source, indication = androidx.compose.material3.ripple(bounded = false, radius = 32.dp), onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
     ) {
-        androidx.compose.animation.Crossfade(selected, label = "navIcon") { sel ->
+        androidx.compose.animation.Crossfade(selected, androidx.compose.ui.Modifier.pressScale(source, 0.86f).graphicsLayer { scaleX = pop.value; scaleY = pop.value }, label = "navIcon") { sel ->
             Icon(if (sel) tab.iconSelected else tab.icon, stringResource(tab.label), Modifier.size(if (showLabel) 24.dp else 26.dp))
         }
         if (showLabel) Text(stringResource(tab.label), fontSize = 10.sp, lineHeight = 14.sp, style = MaterialTheme.typography.labelSmall, maxLines = 1)

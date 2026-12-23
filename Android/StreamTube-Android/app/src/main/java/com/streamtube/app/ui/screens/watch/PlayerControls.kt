@@ -86,6 +86,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.streamtube.app.ui.components.pressScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -157,6 +158,7 @@ fun PlayerControls(
     var seekAmount by remember { mutableIntStateOf(0) }
     var seekTick by remember { mutableIntStateOf(0) }
     var holding by remember { mutableStateOf(false) }
+    val latestHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     var swipe by remember { mutableStateOf<Pair<ImageVector, Float>?>(null) }
     val step = settings.doubleTapSeekSec
 
@@ -205,6 +207,7 @@ fun PlayerControls(
                             if (pressed && s.holdForSpeed && latestState.isPlaying && latestState.current?.isLive != true &&
                                 currentEvent.changes.none { it.isConsumed }) {
                                 pendingTap?.cancel()
+                                latestHaptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                 holding = true
                                 manager.player.setPlaybackSpeed(s.holdSpeed)
                                 visible = false
@@ -404,7 +407,8 @@ fun PlayerControls(
                         if (state.buffering || state.loading) {
                             CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(52.dp))
                         } else {
-                            Box(Modifier.size(68.dp).clip(CircleShape).background(ControlBg).clickable { manager.togglePlay(); interaction++ }, contentAlignment = Alignment.Center) {
+                            val playSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            Box(Modifier.size(68.dp).pressScale(playSource, 0.9f).clip(CircleShape).background(ControlBg).clickable(interactionSource = playSource, indication = androidx.compose.material3.ripple()) { manager.togglePlay(); interaction++ }, contentAlignment = Alignment.Center) {
                                 AnimatedContent(
                                     targetState = when { state.ended -> 2; state.isPlaying -> 1; else -> 0 },
                                     transitionSpec = { (scaleIn(initialScale = 0.6f) + fadeIn()) togetherWith (scaleOut(targetScale = 0.6f) + fadeOut()) },
@@ -474,12 +478,13 @@ fun PlayerControls(
         }
 
         // Keep the entire inline seek target inside the video.
-        if (!fullscreen && state.current?.isLive != true) {
+        val seekable = visible || scrubMs != null
+        if (!fullscreen && state.current?.isLive != true && (seekable || settings.progressWhenHidden)) {
             Seekbar(
                 positionMs = progress.positionMs, bufferedMs = progress.bufferedMs, durationMs = progress.durationMs,
                 segments = if (settings.sbEnabled) state.segments else emptyList(),
                 chapters = if (settings.seekbarChapters) state.details?.chapters.orEmpty() else emptyList(),
-                showThumb = visible || scrubMs != null, scrubMs = scrubMs,
+                showThumb = seekable, scrubMs = scrubMs, resting = !seekable,
                 onScrub = { scrubMs = it; interaction++ }, onSeek = { manager.seekTo(it) },
                 modifier = Modifier.align(Alignment.BottomStart),
             )
@@ -502,7 +507,7 @@ fun PlayerControls(
         // SponsorBlock skip prompt.
         AnimatedVisibility(
             state.skipPrompt != null,
-            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = if (fullscreen) 140.dp else 40.dp),
+            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = if (fullscreen) 140.dp else if (visible) 72.dp else 40.dp),
             enter = slideInHorizontally { it / 2 } + fadeIn(), exit = slideOutHorizontally { it / 2 } + fadeOut(),
         ) {
             val seg = state.skipPrompt
@@ -560,8 +565,10 @@ private fun Chevrons(forward: Boolean) {
 
 @Composable
 private fun CircleButton(icon: ImageVector, desc: String, size: androidx.compose.ui.unit.Dp, enabled: Boolean = true, onClick: () -> Unit) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Box(
-        Modifier.size(size).clip(CircleShape).background(ControlBg).clickable(enabled = enabled, onClick = onClick),
+        Modifier.size(size).pressScale(source, 0.88f).clip(CircleShape).background(ControlBg)
+            .clickable(interactionSource = source, indication = androidx.compose.material3.ripple(), enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, desc, tint = Color.White.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(size * 0.62f)) }
 }

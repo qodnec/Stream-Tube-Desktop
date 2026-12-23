@@ -1,5 +1,8 @@
 package com.streamtube.app.ui.screens.watch
 
+import com.streamtube.app.R
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalResources
 import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material.icons.automirrored.outlined.Reply
@@ -104,6 +107,9 @@ import com.streamtube.app.ui.components.ErrorState
 import com.streamtube.app.ui.components.Hairline
 import com.streamtube.app.ui.components.OnNearEnd
 import com.streamtube.app.ui.components.SubscribeButton
+import com.streamtube.app.ui.components.pressable
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.mutableStateOf
 import com.streamtube.app.ui.components.VerifiedBadge
 import com.streamtube.app.ui.components.VideoCard
 import com.streamtube.app.ui.components.VideoRow
@@ -170,8 +176,8 @@ fun WatchDetails(
                     fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(6.dp))
-                val views = if (settings.hideViewCounts) null else if (v.isLive) Format.watching(d?.viewCount ?: v.viewCount) else Format.views(d?.viewCount ?: v.viewCount)
-                val time = (d?.uploadedAt ?: v.uploadedAt)?.let { Format.relative(it) } ?: d?.uploadedText
+                val views = if (settings.hideViewCounts) null else if (v.isLive) Format.watching(LocalResources.current, d?.viewCount ?: v.viewCount) else Format.views(LocalResources.current, d?.viewCount ?: v.viewCount)
+                val time = Format.uploadTime(LocalResources.current, d?.uploadedAt ?: v.uploadedAt, d?.uploadedText ?: v.uploadedText)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(Format.meta(views, time), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (!settings.hideDescription && d != null) {
@@ -192,7 +198,7 @@ fun WatchDetails(
                     if (d?.channelVerified == true) VerifiedBadge()
                     if (!settings.hideSubscriberCounts && (d?.channelSubscribers ?: -1) >= 0) {
                         Spacer(Modifier.width(8.dp))
-                        Text(Format.compact(d!!.channelSubscribers), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(Format.compact(LocalResources.current, d!!.channelSubscribers), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -240,7 +246,7 @@ fun WatchDetails(
             else commentsCtrl?.let { ctrl ->
                 val cs by ctrl.state.collectAsState()
                 CommentsTeaser(
-                    count = cs.countText?.let { t -> t.filter(Char::isDigit).toLongOrNull()?.takeIf { t.none(Char::isLetter) }?.let(Format::compact) ?: t } ?: cs.items.size.takeIf { it > 0 }?.let { if (cs.endReached) "$it" else "$it+" },
+                    count = cs.countText?.let { t -> t.filter(Char::isDigit).toLongOrNull()?.takeIf { t.none(Char::isLetter) }?.let { Format.compact(LocalResources.current, it) } ?: t } ?: cs.items.size.takeIf { it > 0 }?.let { if (cs.endReached) "$it" else "$it+" },
                     first = cs.items.firstOrNull(), loading = cs.loading,
                     disabled = cs.disabled, onClick = { onPanel(WatchPanel.Comments) },
                 )
@@ -281,8 +287,8 @@ private fun ActionPill(icon: ImageVector, label: String, selected: Boolean = fal
     val extra = StreamTubeTheme.extra
     val bg by animateColorAsState(if (selected) MaterialTheme.colorScheme.primaryContainer else extra.chip, label = "pillBg")
     Row(
-        Modifier.height(PillHeight).clip(RoundedCornerShape(PillHeight / 2)).background(bg)
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp),
+        Modifier.height(PillHeight).pressable(onClick = onClick, sink = 0.94f, corner = PillHeight / 2)
+            .clip(RoundedCornerShape(PillHeight / 2)).background(bg).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp).graphicsLayer { if (mirrorIcon) scaleX = -1f })
@@ -299,21 +305,49 @@ private fun LikePill(likes: Long, dislikes: Long, percentage: Boolean, rating: R
     // The official app's small pop when a thumb is pressed.
     val likeScale = remember { Animatable(1f) }
     val dislikeScale = remember { Animatable(1f) }
-    LaunchedEffect(liked) { if (liked) { likeScale.animateTo(1.3f, tween(110)); likeScale.animateTo(1f, spring(Spring.DampingRatioMediumBouncy)) } }
-    LaunchedEffect(disliked) { if (disliked) { dislikeScale.animateTo(1.3f, tween(110)); dislikeScale.animateTo(1f, spring(Spring.DampingRatioMediumBouncy)) } }
+    // Only a change pops: opening a video you already liked doesn't.
+    val wasLiked = remember { mutableStateOf(liked) }
+    val wasDisliked = remember { mutableStateOf(disliked) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    LaunchedEffect(liked) {
+        if (liked && !wasLiked.value) {
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            likeScale.animateTo(1.35f, tween(120)); likeScale.animateTo(1f, spring(Spring.DampingRatioMediumBouncy))
+        }
+        wasLiked.value = liked
+    }
+    LaunchedEffect(disliked) {
+        if (disliked && !wasDisliked.value) {
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            dislikeScale.animateTo(1.3f, tween(110)); dislikeScale.animateTo(1f, spring(Spring.DampingRatioMediumBouncy))
+        }
+        wasDisliked.value = disliked
+    }
     val shownLikes = if (likes >= 0) likes + (if (liked) 1 else 0) else -1
     Row(Modifier.height(PillHeight).clip(RoundedCornerShape(PillHeight / 2)).background(extra.chip), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onLike).padding(start = 14.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxHeight().pressable(onClick = onLike, sink = 0.92f, corner = PillHeight / 2).padding(start = 14.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp, if (liked) "Remove like" else "Like", Modifier.size(20.dp).scale(likeScale.value))
-            if (shownLikes >= 0) { Spacer(Modifier.width(6.dp)); Text(Format.compact(shownLikes), style = MaterialTheme.typography.labelLarge) }
+            if (shownLikes >= 0) {
+                Spacer(Modifier.width(6.dp))
+                // The count rolls up on a like and down on an unlike.
+                androidx.compose.animation.AnimatedContent(
+                    shownLikes,
+                    transitionSpec = {
+                        val up = targetState > initialState
+                        (androidx.compose.animation.slideInVertically(tween(180)) { if (up) it else -it } + androidx.compose.animation.fadeIn(tween(180)))
+                            .togetherWith(androidx.compose.animation.slideOutVertically(tween(180)) { if (up) -it else it } + androidx.compose.animation.fadeOut(tween(120)))
+                    },
+                    label = "likes",
+                ) { n -> Text(Format.compact(LocalResources.current, n), style = MaterialTheme.typography.labelLarge) }
+            }
         }
         Box(Modifier.width(1.dp).height(20.dp).background(extra.divider))
-        Row(Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onDislike).padding(start = 12.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxHeight().pressable(onClick = onDislike, sink = 0.92f, corner = PillHeight / 2).padding(start = 12.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (disliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown, if (disliked) "Remove dislike" else "Dislike", Modifier.size(20.dp).scale(dislikeScale.value))
             if (dislikes >= 0) {
                 Spacer(Modifier.width(6.dp))
                 val d = dislikes + (if (disliked) 1 else 0)
-                val text = if (percentage && shownLikes + d > 0) String.format(java.util.Locale.US, "%.1f%%", d * 100.0 / (shownLikes.coerceAtLeast(0) + d)) else Format.compact(d)
+                val text = if (percentage && shownLikes + d > 0) String.format(java.util.Locale.US, "%.1f%%", d * 100.0 / (shownLikes.coerceAtLeast(0) + d)) else Format.compact(LocalResources.current, d)
                 Text(text, style = MaterialTheme.typography.labelLarge)
             }
         }
@@ -446,10 +480,10 @@ fun DescriptionPanel(d: VideoDetails, votesLikes: Long, onLink: (String) -> Unit
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    Stat(if (d.likeCount >= 0) Format.compact(d.likeCount) else if (votesLikes >= 0) Format.compact(votesLikes) else "—", "Likes")
-                    if (!settings.hideViewCounts) Stat(if (d.viewCount >= 0) Format.compact(d.viewCount) else "—", if (d.isLive) "Watching" else "Views")
-                    val date = d.uploadedAt?.let { java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it)) }
-                    Stat(date?.substringBeforeLast(',') ?: d.uploadedText ?: "—", date?.substringAfterLast(", ", "")?.takeIf { it.length == 4 } ?: "Uploaded")
+                    Stat(if (d.likeCount >= 0) Format.compact(LocalResources.current, d.likeCount) else if (votesLikes >= 0) Format.compact(LocalResources.current, votesLikes) else "—", stringResource(R.string.meta_likes_label))
+                    if (!settings.hideViewCounts) Stat(if (d.viewCount >= 0) Format.compact(LocalResources.current, d.viewCount) else "—", stringResource(if (d.isLive) R.string.meta_watching_label else R.string.meta_views_label))
+                    val date = d.uploadedAt?.let { java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, LocalResources.current.configuration.locales[0]).format(java.util.Date(it)) }
+                    Stat(date ?: Format.uploadTime(LocalResources.current, null, d.uploadedText) ?: "—", stringResource(R.string.meta_uploaded_label))
                 }
                 Spacer(Modifier.height(16.dp))
                 if (!settings.hideDescription && d.description.isNotBlank()) {

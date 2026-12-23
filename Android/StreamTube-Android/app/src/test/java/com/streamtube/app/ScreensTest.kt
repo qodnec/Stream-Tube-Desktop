@@ -15,8 +15,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -31,6 +33,7 @@ import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.streamtube.app.data.db.AppDatabase
 import com.streamtube.app.data.db.DownloadEntity
+import com.streamtube.app.data.innertube.SearchFilters
 import com.streamtube.app.data.model.VideoItem
 import com.streamtube.app.data.prefs.K
 import com.streamtube.app.ui.ActivityHooks
@@ -46,6 +49,7 @@ import com.streamtube.app.ui.screens.library.HistoryScreen
 import com.streamtube.app.ui.screens.library.LibraryScreen
 import com.streamtube.app.ui.screens.library.LocalPlaylistScreen
 import com.streamtube.app.ui.screens.playlist.PlaylistScreen
+import com.streamtube.app.ui.screens.search.FiltersSheet
 import com.streamtube.app.ui.screens.search.SearchScreen
 import com.streamtube.app.data.update.UpdateState
 import com.streamtube.app.ui.screens.settings.UpdateStatusRow
@@ -77,6 +81,18 @@ internal fun warmUpNativeGraphics() {
     coil3.SingletonImageLoader.setUnsafe(
         app.newImageLoader(app).newBuilder().allowHardware(false).crossfade(false)
             .decoderCoroutineContext(kotlinx.coroutines.Dispatchers.Main).build()
+    )
+}
+
+/**
+ * Screens that wait for YouTube content need the live service and a reliable network, so PR CI
+ * skips them. Run the whole Android test task with `-PliveScreens=true` (or dispatch the Android
+ * workflow with "live screens" enabled) to exercise them.
+ */
+internal fun assumeLiveScreens() {
+    org.junit.Assume.assumeTrue(
+        "Live YouTube screens are disabled; run with -PliveScreens=true",
+        System.getProperty("streamtube.liveScreens") == "true",
     )
 }
 
@@ -158,11 +174,18 @@ class ScreensTest {
     }
 
     /** Waits for live content, polling the semantics tree. */
-    private fun waitFor(timeoutMs: Long = 90_000, what: SemanticsNodeInteractionsProvider.() -> Boolean) {
-        compose.waitUntil(timeoutMs) {
-            // Coroutines on the main dispatcher run when the paused main looper is idled.
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runCatching { compose.what() }.getOrDefault(false)
+    private fun waitFor(timeoutMs: Long = 90_000, waitingFor: String, what: SemanticsNodeInteractionsProvider.() -> Boolean) {
+        try {
+            compose.waitUntil(timeoutMs) {
+                // Coroutines on the main dispatcher run when the paused main looper is idled.
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                runCatching { compose.what() }.getOrDefault(false)
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            // A live test failure is otherwise just a timeout: show what was on screen instead.
+            val screen = runCatching { compose.onRoot().printToString(maxDepth = 20) }
+                .getOrElse { "Could not read the semantics tree: $it" }
+            throw AssertionError("Timed out after $timeoutMs ms waiting for $waitingFor. Screen:\n${screen.take(6000)}", timeout)
         }
     }
 
@@ -222,6 +245,30 @@ class ScreensTest {
         shot("settings_root")
         compose.onNode(hasSetTextAction()).performTextInput("skip")
         shot("settings_search")
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w411dp-h891dp-port")
+    fun generalThemePickerStoresTheStableValueInRussian() {
+        runBlocking { c.settings.set(K.theme, "system") }
+        host { SettingsScreen("general") }
+        compose.onNode(hasText("Оформление")).assertExists()
+        compose.onNode(hasText("Как в системе")).assertExists()
+        compose.onNode(hasText("Тема")).performClick()
+        compose.onNode(hasText("Тёмная") and hasClickAction()).performClick()
+        waitFor(10_000, "the theme setting") { c.settings.settings.value.theme == "dark" }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w411dp-h891dp-port")
+    fun settingsSearchMatchesTranslatedGroupAndColumnOption() {
+        host { SettingsScreen(null) }
+        compose.onNode(hasSetTextAction()).performTextInput("компоновка 3 столбца")
+        compose.onNode(hasText("Общие")).assertExists()
+        compose.onNode(hasText("Количество столбцов")).performClick()
+        compose.onNode(hasText("1 столбец") and hasClickAction()).assertExists()
+        compose.onNode(hasText("3 столбца") and hasClickAction()).performClick()
+        waitFor(10_000, "the grid columns setting") { c.settings.settings.value.gridColumns == 3 }
     }
 
     @Test fun settingsSponsorBlock() { host { SettingsScreen("sponsorblock") }; settle(3000); shot("settings_sponsorblock") }
@@ -309,22 +356,25 @@ class ScreensTest {
     }
 
     @Test fun searchLive() {
+        assumeLiveScreens()
         host { SearchScreen("lofi hip hop") }
-        waitFor { exists(" views") || exists("subscribers") }
+        waitFor(waitingFor = "search results") { exists(" views") || exists("subscribers") }
         settle(6000)
         shot("search_results")
     }
 
     @Test fun channelLive() {
+        assumeLiveScreens()
         host { ChannelScreen("https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ", "Marques Brownlee") }
-        waitFor { exists("sections") }
+        waitFor(waitingFor = "channel sections") { exists("sections") }
         settle(6000)
         shot("channel")
     }
 
     @Test fun playlistLive() {
+        assumeLiveScreens()
         host { PlaylistScreen("https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI") }
-        waitFor { exists("Play all") }
+        waitFor(waitingFor = "the playlist") { exists("Play all") }
         settle(6000)
         shot("playlist")
     }
@@ -339,56 +389,67 @@ class ScreensTest {
 
     /** The TV sign-in asks Google for a real code (nothing is approved, so nothing is stored). */
     @Test fun accountCodeLive() {
+        assumeLiveScreens()
         host { com.streamtube.app.ui.screens.account.AccountScreen(onWebSignIn = {}) }
         compose.onNode(hasText("Sign in with a code")).performClick()
-        waitFor(60_000) { exists("youtube.com/activate") && exists("Waiting for you to approve") }
+        waitFor(60_000, "the YouTube sign-in code") { exists("youtube.com/activate") && exists("Waiting for you to approve") }
         settle(1000)
         shot("account_code")
         assert(c.account.tv.value == null)
     }
 
     @Test fun commentsLive() {
+        assumeLiveScreens()
         val ctrl = com.streamtube.app.ui.screens.comments.CommentsController(kotlinx.coroutines.MainScope(), c, "dQw4w9WgXcQ")
         host {
             com.streamtube.app.ui.screens.comments.CommentsSection(
                 ctrl, onLink = {}, progress = kotlinx.coroutines.flow.MutableStateFlow(com.streamtube.app.player.Progress(positionMs = 120_000)), onSeek = {},
             )
         }
-        waitFor { ctrl.state.value.items.isNotEmpty() }
+        waitFor(waitingFor = "comments") { ctrl.state.value.items.isNotEmpty() }
         settle(4000)
         shot("comments_top")
         assert(exists("Sign in to add a comment"))
         compose.onNode(hasText("Newest")).performClick()
-        waitFor { ctrl.state.value.sort == com.streamtube.app.ui.screens.comments.CommentSort.Newest && ctrl.state.value.items.isNotEmpty() && !ctrl.state.value.loading }
+        waitFor(waitingFor = "comments sorted by newest") { ctrl.state.value.sort == com.streamtube.app.ui.screens.comments.CommentSort.Newest && ctrl.state.value.items.isNotEmpty() && !ctrl.state.value.loading }
         settle(3000)
         shot("comments_newest")
         compose.onNode(hasText("Timed")).performClick()
-        waitFor { !ctrl.state.value.timedLoading }
+        waitFor(waitingFor = "timed comments") { !ctrl.state.value.timedLoading }
         settle(2000)
         shot("comments_timed")
         val firstReplies = ctrl.state.value.items.firstOrNull { it.repliesToken != null }
         if (firstReplies != null) {
             ctrl.loadReplies(firstReplies)
-            waitFor { ctrl.replies.value[firstReplies.id]?.items?.isNotEmpty() == true }
+            waitFor(waitingFor = "comment replies") { ctrl.replies.value[firstReplies.id]?.items?.isNotEmpty() == true }
         }
     }
 
+    /** The sheet itself needs no network: applying it must return the selected filters. */
     @Test fun searchFiltersSheet() {
-        host { SearchScreen("lofi hip hop") }
-        waitFor { exists(" views") }
-        compose.onNode(hasContentDescription("Search filters")).performClick()
+        var applied: SearchFilters? = null
+        host { FiltersSheet(SearchFilters(), onDismiss = {}) { applied = it } }
         settle(1000)
-        shot("search_filters")
         compose.onNode(hasText("This week")).performClick()
+        shot("search_filters")
         compose.onNode(hasText("Apply")).performClick()
-        waitFor { exists(" views") && !exists("This week") }
-        settle(4000)
-        shot("search_filtered")
+        compose.waitUntil(5_000) { applied != null }
+        assert(applied?.date == 3) { "Applying the sheet should request This week, got $applied" }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w411dp-h891dp-port")
+    fun feedCardFormatsEnglishMetadataInRussian() {
+        val video = VideoItem("fixture", "Original title", thumbnail = "", viewCount = 22, uploadedText = "5 days ago")
+        host { com.streamtube.app.ui.components.VideoCard(video) }
+        compose.onNode(hasText("Original title")).assertExists()
+        compose.onNode(hasText("22 просмотра • 5 дней назад")).assertExists()
     }
 
     @Test fun shortsLive() {
+        assumeLiveScreens()
         host { com.streamtube.app.ui.screens.shorts.ShortsScreen(session = null) }
-        waitFor(90_000) { exists("Comments") || exists("Couldn't") }
+        waitFor(90_000, "a Short") { exists("Comments") || exists("Couldn't") }
         settle(5000)
         shot("shorts")
         assert(!exists("Couldn't")) { "Shorts failed to load" }
@@ -397,8 +458,9 @@ class ScreensTest {
 
     /** The whole app: Home feed, tabs and navigation, and the watch page with a real video. */
     @Test fun appTour() {
+        assumeLiveScreens()
         compose.setContent { StreamTubeRoot(c, hooks, emptyFlow(), emptyFlow(), emptyFlow()) }
-        waitFor(120_000) { exists(" views") }
+        waitFor(120_000, "the home feed") { exists(" views") }
         settle(8000)
         shot("app_home")
 
@@ -418,12 +480,12 @@ class ScreensTest {
         settle(2500)
         shot("app_search_suggestions")
         compose.onNode(hasSetTextAction()).performImeAction()
-        waitFor { exists("Rick Astley") }
+        waitFor(waitingFor = "search results for Rick Astley") { exists("Rick Astley") }
         settle(5000)
         shot("app_search_results")
 
         compose.onAllNodes(hasText("Never Gonna Give You Up", substring = true, ignoreCase = true) and !hasSetTextAction()).onFirst().performClick()
-        waitFor { exists("Subscribe") || exists("Subscribed") }
+        waitFor(waitingFor = "the watch page") { exists("Subscribe") || exists("Subscribed") }
         settle(8000)
         shot("app_watch")
 
@@ -431,7 +493,7 @@ class ScreensTest {
         settle(1500)
         assert(exists("Remove dislike") || compose.onAllNodes(hasContentDescription("Remove dislike")).fetchSemanticsNodes().isNotEmpty())
         compose.onAllNodes(hasText("Comments")).onFirst().performClick()
-        waitFor { exists("Newest") }
+        waitFor(waitingFor = "the comments card") { exists("Newest") }
         settle(5000)
         shot("app_watch_comments")
     }
@@ -453,6 +515,7 @@ class LightScreensTest {
     @org.junit.Before fun warmUp() = warmUpNativeGraphics()
 
     @Test fun homeLight() {
+        assumeLiveScreens()
         compose.setContent { StreamTubeRoot(c, hooks, emptyFlow(), emptyFlow(), emptyFlow()) }
         compose.waitUntil(120_000) { compose.onAllNodes(hasText(" views", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         val end = System.currentTimeMillis() + 8000

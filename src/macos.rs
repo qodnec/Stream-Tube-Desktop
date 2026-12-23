@@ -35,8 +35,11 @@ pub fn configure_pip_window(window: &Window) {
     if let Some(window) = native_window(window) {
         // GPUI omits the resize style for titlebar-less macOS windows.
         window.setStyleMask(window.styleMask() | NSWindowStyleMask::Resizable);
-        if let Some(zoom) = window.standardWindowButton(NSWindowButton::ZoomButton) {
-            zoom.setHidden(true);
+        // no traffic lights: the window's own strip on hover has the close button
+        for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(button) = window.standardWindowButton(kind) {
+                button.setHidden(true);
+            }
         }
         window.setHidesOnDeactivate(false);
     }

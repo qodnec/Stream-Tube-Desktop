@@ -32,6 +32,8 @@ fun VideoSurface(
             if (view.player !== player) view.player = player
             view.resizeMode = if (zoom) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
             view.subtitleView?.apply {
+                // WebVTT lines count from the very bottom; keep them off the edge.
+                setPadding(0, 0, 0, (10 * resources.displayMetrics.density).toInt())
                 visibility = if (showCaptions) android.view.View.VISIBLE else android.view.View.INVISIBLE
                 setApplyEmbeddedStyles(false)
                 setApplyEmbeddedFontSizes(false)

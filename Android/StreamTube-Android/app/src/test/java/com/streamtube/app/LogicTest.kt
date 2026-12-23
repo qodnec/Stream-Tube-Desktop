@@ -9,8 +9,11 @@ import com.streamtube.app.data.prefs.SbCategory
 import com.streamtube.app.data.prefs.SegmentAction
 import com.streamtube.app.data.prefs.decodeSbActions
 import com.streamtube.app.data.prefs.encodeSbActions
+import com.streamtube.app.download.DownloadRepository
+import com.streamtube.app.player.PlayerState
 import com.streamtube.app.ui.components.parseTimestamp
 import com.streamtube.app.ui.screens.library.dayLabel
+import com.streamtube.app.ui.youTubeReason
 import com.streamtube.app.util.Format
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,12 +31,15 @@ class LogicTest {
     private val id2 = "UC-lHJZR3Gqxm24_Vd_AJ5Yw"
 
     @Test fun formatting() {
-        assertEquals("1.2M", Format.compact(1_234_567))
-        assertEquals("999", Format.compact(999))
         assertEquals("3:05", Format.duration(185))
         assertEquals("1:01:01", Format.duration(3661))
         assertEquals("0:00", Format.position(0))
         assertEquals("a • b", Format.meta("a", null, "", "b"))
+    }
+
+    @Test fun playbackErrorsShowOnlyYouTubesReason() {
+        assertEquals("This video is not available", youTubeReason("Got error UNPLAYABLE: \"This video is not available\""))
+        assertEquals("Video unavailable", youTubeReason("Video unavailable"))
     }
 
     @Test fun timestamps() {
@@ -49,6 +55,29 @@ class LogicTest {
         assertEquals(SegmentAction.Ask, back["intro"])
         // Missing or broken entries fall back to the defaults.
         assertEquals(SbCategory.Sponsor.default, decodeSbActions("garbage")["sponsor"])
+    }
+
+    @Test fun movingAQueuedVideoKeepsTheCurrentOne() {
+        fun v(id: String) = VideoItem(id, id)
+        val s = PlayerState(current = v("c"), queue = listOf("a", "b", "c", "d").map(::v), queueIndex = 2)
+        val next = s.withQueued(v("a"), next = true)
+        assertEquals(listOf("b", "c", "a", "d"), next.queue.map { it.id })
+        assertEquals("c", next.queue[next.queueIndex].id)
+        val last = s.withQueued(v("d"), next = false)
+        assertEquals(listOf("a", "b", "c", "d"), last.queue.map { it.id })
+        assertEquals(2, last.queueIndex)
+        assertEquals("e", s.withQueued(v("e"), next = false).queue.last().id)
+    }
+
+    @Test fun downloadNamesFitTheFileSystem() {
+        assertEquals("a_b", DownloadRepository.sanitize("a/b"))
+        assertEquals("video", DownloadRepository.sanitize("  "))
+        for (title in listOf("\u0928".repeat(150), "\uD83D\uDE00".repeat(100), "x" + "\uD83D\uDE00".repeat(100))) {
+            val name = DownloadRepository.sanitize(title)
+            assertTrue((name + " [dQw4w9WgXcQ].mp4").toByteArray().size <= 255)
+            // No emoji is cut in half.
+            assertEquals(name, String(name.toByteArray()))
+        }
     }
 
     @Test fun contentFilter() {

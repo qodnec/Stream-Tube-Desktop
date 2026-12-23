@@ -11,11 +11,11 @@ pub(crate) fn toggle_indicator(on: bool, active: Hsla, inactive: Hsla) -> Div {
     div()
         .flex_none()
         .relative()
-        .w(px(40.))
-        .h(px(22.))
+        .w(rems(2.5))
+        .h(rems(1.375))
         .rounded_full()
         .bg(if on { active } else { inactive })
-        .child(div().absolute().top(px(3.)).left(if on { px(21.) } else { px(3.) }).size(px(16.)).rounded_full().bg(white()))
+        .child(div().absolute().top(rems(0.1875)).left(if on { rems(1.3125) } else { rems(0.1875) }).size(rems(1.)).rounded_full().bg(white()))
 }
 
 pub enum Load<T> {
@@ -715,7 +715,12 @@ fn render_rich_text(
     };
     let view = gpui_kit::base::TextView::markdown(id, md)
         .selectable(true)
-        .on_link_click(|url, _, window, cx| open_link(url, window, cx));
+        .on_link_click(|url, ev, window, cx| {
+            if matches!(ev, ClickEvent::Mouse(m) if m.down.button != MouseButton::Left) {
+                return;
+            }
+            open_link(url, window, cx);
+        });
     let copy_text = text;
     div()
         .w_full()

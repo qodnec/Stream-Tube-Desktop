@@ -12,10 +12,12 @@ use gpui_util::ResultExt;
 use image::{ImageError, ImageFormat};
 use scheduler::Instant;
 use std::{
+    cell::Cell,
     fs,
     io::{self},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    rc::Rc,
     str::FromStr,
     sync::Arc,
     time::Duration,
@@ -250,6 +252,7 @@ struct ImgState {
     frame_index: usize,
     last_frame_time: Option<Instant>,
     started_loading: Option<(Instant, Task<()>)>,
+    frame_pending: Rc<Cell<bool>>,
 }
 
 /// The image layout state between frames
@@ -288,6 +291,7 @@ impl Element for Img {
                     frame_index: 0,
                     last_frame_time: None,
                     started_loading: None,
+                    frame_pending: Rc::new(Cell::new(false)),
                 })
             });
 
@@ -380,7 +384,25 @@ impl Element for Img {
                                 && window.is_window_active()
                                 && !cx.reduce_motion()
                             {
-                                window.request_animation_frame();
+                                if let Some(state) = state.as_ref() {
+                                    if !state.frame_pending.get() {
+                                        state.frame_pending.set(true);
+                                        let frame_pending = state.frame_pending.clone();
+                                        let view = window.current_view();
+                                        let elapsed = state.last_frame_time.map(|t| Instant::now() - t).unwrap_or_default();
+                                        let delay = Duration::from(data.delay(frame_index)).saturating_sub(elapsed);
+                                        let wait = delay.max(Duration::from_millis(16));
+                                        window
+                                            .spawn(cx, async move |cx| {
+                                                cx.background_executor().timer(wait).await;
+                                                frame_pending.set(false);
+                                                cx.update(move |_, cx| cx.notify(view)).ok();
+                                            })
+                                            .detach();
+                                    }
+                                } else {
+                                    window.request_animation_frame();
+                                }
                             }
                         }
                         Some(_err) => {

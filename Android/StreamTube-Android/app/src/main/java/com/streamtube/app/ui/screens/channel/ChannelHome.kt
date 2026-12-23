@@ -1,5 +1,6 @@
 package com.streamtube.app.ui.screens.channel
 
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -135,8 +136,8 @@ private fun ShelfVideo(v: VideoItem, progress: Float) {
         VideoThumbnail(v, Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), progress = progress)
         Spacer(Modifier.height(6.dp))
         Text(v.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val views = if (settings.hideViewCounts) null else Format.views(v.viewCount).takeIf { v.viewCount >= 0 }
-        Text(Format.meta(views, v.uploadedText), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        val views = if (settings.hideViewCounts) null else Format.views(LocalResources.current, v.viewCount).takeIf { v.viewCount >= 0 }
+        Text(Format.meta(views, Format.uploadTime(LocalResources.current, v.uploadedAt, v.uploadedText)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 

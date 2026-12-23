@@ -503,7 +503,9 @@ fn make_private(dir: &std::path::Path) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             if e.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o600));
+                // programs kept here stay runnable (#663)
+                let program = e.file_name() == "yt-dlp" || e.metadata().is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
+                let _ = std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(if program { 0o700 } else { 0o600 }));
             }
         }
     }
@@ -928,6 +930,32 @@ pub fn history_add(v: &VideoItem) {
     if let Err(error) = result {
         eprintln!("streamtube: could not save watch history: {error}");
     }
+}
+
+/// Adds an entry from a backup or another app with the time it was watched. The later
+/// of two visits wins, and importing works with history off: the user asked for it.
+pub fn history_import(v: &VideoItem, watched_at: Option<i64>, progress: f64, duration: f64) -> bool {
+    let result = (|| -> Result<()> {
+        let j = serde_json::to_string(v)?;
+        let ok = |n: f64| if n.is_finite() && n > 0.0 { n } else { 0.0 };
+        let mut conn = db().lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO history(video_id, json, watched_at, progress, duration) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(video_id) DO UPDATE SET
+                 progress = CASE WHEN excluded.progress > 0 AND excluded.watched_at >= watched_at THEN excluded.progress ELSE progress END,
+                 duration = CASE WHEN excluded.duration > 0 AND excluded.watched_at >= watched_at THEN excluded.duration ELSE duration END,
+                 watched_at = MAX(watched_at, excluded.watched_at)",
+            params![v.id, j, watched_at.unwrap_or_else(crate::api::json::now), ok(progress), ok(duration)],
+        )?;
+        tx.execute("UPDATE history_sync SET removed=0 WHERE video_id=?1 AND removed<>0", [&v.id])?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        eprintln!("streamtube: could not import a history entry: {error}");
+    }
+    result.is_ok()
 }
 
 /// Fills in a history entry saved before its details were known (a Short from

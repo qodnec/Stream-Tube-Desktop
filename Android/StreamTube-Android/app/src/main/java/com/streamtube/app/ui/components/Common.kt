@@ -110,7 +110,7 @@ fun Chip(label: String, selected: Boolean, leading: ImageVector? = null, onClick
     val extra = StreamTubeTheme.extra
     val bg by androidx.compose.animation.animateColorAsState(if (selected) extra.chipSelected else extra.chip, tween(180), label = "chipBg")
     val fg by androidx.compose.animation.animateColorAsState(if (selected) extra.onChipSelected else MaterialTheme.colorScheme.onSurface, tween(180), label = "chipFg")
-    Surface(onClick = onClick, shape = RoundedCornerShape(8.dp), color = bg, contentColor = fg) {
+    Surface(shape = RoundedCornerShape(8.dp), color = bg, contentColor = fg, modifier = Modifier.pressable(onClick = onClick, sink = 0.93f, corner = 8.dp, highlight = false)) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) {
                 Icon(leading, null, Modifier.size(18.dp))

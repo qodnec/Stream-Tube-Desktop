@@ -31,7 +31,7 @@
 
 <p align="center">
   The same ad-free, private YouTube experience on your phone, with your Home, subscriptions and history synced from your Google account.<br>
-  <a href="https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases/tag/android-v1.2.0"><b>Download StreamTube-Android-1.2.0.apk</b></a> · <a href="#stream-tube-for-android">See what it can do</a>
+  <a href="https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases/tag/android-v1.2.4"><b>Download StreamTube-Android-1.2.4.apk</b></a> · <a href="#stream-tube-for-android">See what it can do</a>
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ goes through libmpv, so it starts fast and scrolls smoothly even with big feeds.
 - No pre-roll, mid-roll or overlay ads: the app plays the video stream directly, so YouTube's ads are never loaded
 - No promoted videos, banners or sponsored cards in Home, search or Shorts
 - Sponsor reads inside videos are skipped too, with SponsorBlock (below)
-- Nothing to install or keep updated: it isn't an ad blocker that YouTube can break, ads simply aren't part of how the app plays video
+- Nothing to install or keep updated: it isn't an ad blocker that YouTube can break; ads simply aren't part of how the app plays video
 
 **Watching**
 - Home, Shorts, Subscriptions, Explore categories, channels (including their courses and shows), and playlists
@@ -187,7 +187,7 @@ Get the latest build from the [Releases page](https://github.com/Avaneesh-Inamda
 If something doesn't work, please [open an issue](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/issues).
 
 **Android 8.0 or newer**: download `StreamTube-Android-<version>.apk` from the
-[latest Android release](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases/tag/android-v1.2.0)
+[latest Android release](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases/tag/android-v1.2.4)
 and open it on your phone (allow installing from your browser or file manager when asked).
 The app updates itself after that. See [Stream Tube for Android](#stream-tube-for-android).
 
@@ -210,21 +210,21 @@ Windows doesn't have one.
 **Debian, Ubuntu, Mint**: install the `.deb`. This also installs libmpv:
 
 ```sh
-sudo apt install ./streamtube_1.0.7_amd64.deb
+sudo apt install ./streamtube_1.2.0_amd64.deb
 ```
 
 **Fedora, openSUSE**: install the `.rpm`:
 
 ```sh
-sudo dnf install ./streamtube-1.0.7.x86_64.rpm
+sudo dnf install ./streamtube-1.2.0.x86_64.rpm
 ```
 
 **Any Linux (x86_64), nothing to install**: download the AppImage, make it executable
 and run it. libmpv is inside, so video plays without installing anything else:
 
 ```sh
-chmod +x StreamTube-1.0.7-x86_64.AppImage
-./StreamTube-1.0.7-x86_64.AppImage
+chmod +x StreamTube-1.2.0-x86_64.AppImage
+./StreamTube-1.2.0-x86_64.AppImage
 ```
 
 **Other Linux (x86_64), installed for your user**: unpack `StreamTube-<version>-linux-x86_64.tar.gz` and run
@@ -266,7 +266,7 @@ To check a workflow-built download, compare its SHA-256 with that file and
 verify the attestation with the [GitHub CLI](https://cli.github.com).
 
 ```sh
-gh attestation verify StreamTube-1.0.7-setup.exe --repo Avaneesh-Inamdar/Stream-Tube-Desktop
+gh attestation verify StreamTube-1.2.0-setup.exe --repo Avaneesh-Inamdar/Stream-Tube-Desktop
 ```
 
 The notarised 1.0.5 Safari ZIP was built locally. Verify it using the SHA-256 in
@@ -275,7 +275,7 @@ signatures and the stapled notarisation ticket.
 
 ## Stream Tube for Android
 
-The `Android/StreamTube-Android/` directory contains the native Android app (version `1.2.0`, Android 8.0+ / API 26+), built with **Kotlin**, **Jetpack Compose (Material 3 + Material You)**, **Media3 (ExoPlayer)**, **Room**, and **NewPipeExtractor**. Download the signed **`StreamTube-Android-1.2.0.apk`** from the [Releases](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases) page.
+The `Android/StreamTube-Android/` directory contains the native Android app (version `1.2.4`, Android 8.0+ / API 26+), built with **Kotlin**, **Jetpack Compose (Material 3 + Material You)**, **Media3 (ExoPlayer)**, **Room**, and **NewPipeExtractor**. Download the signed **`StreamTube-Android-1.2.4.apk`** from the [Releases](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases) page.
 
 <p align="center">
   <img src="docs/screenshots/android.png" alt="Stream Tube Android — Watch Player" width="260" />
@@ -304,7 +304,7 @@ The `Android/StreamTube-Android/` directory contains the native Android app (ver
 You need:
 
 - **Rust 1.92 or newer** (some dependencies need it). Get it from [rustup.rs](https://rustup.rs).
-- **libmpv** — download a `mpv-dev-x86_64` archive from
+- **libmpv** — download an `mpv-dev-x86_64` archive from
   [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases)
   and put `libmpv-2.dll` in `third_party/mpv/`. It isn't in the repo because it's over 100 MB.
 - **yt-dlp** (optional, recommended) — on your `PATH`, or point to it in
@@ -325,7 +325,7 @@ else, copy `libmpv-2.dll` next to it.
 To build the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run:
 
 ```powershell
-ISCC.exe /DAppVersion=1.0.7 installer\streamtube.iss
+ISCC.exe /DAppVersion=1.2.0 installer\streamtube.iss
 ```
 
 It lands in `dist\`. On Linux, install the packages listed in

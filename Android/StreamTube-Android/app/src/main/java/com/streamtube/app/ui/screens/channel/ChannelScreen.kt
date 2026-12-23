@@ -1,5 +1,6 @@
 package com.streamtube.app.ui.screens.channel
 
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -301,7 +302,7 @@ private fun ChannelHeader(d: ChannelDetails, subscribed: Boolean, blocked: Boole
                     Text(d.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
                     if (d.verified) { Spacer(Modifier.width(6.dp)); VerifiedBadge() }
                 }
-                val subs = if (!settings.hideSubscriberCounts && d.subscribers >= 0) Format.subscribers(d.subscribers) else null
+                val subs = if (!settings.hideSubscriberCounts && d.subscribers >= 0) Format.subscribers(LocalResources.current, d.subscribers) else null
                 Text(
                     Format.meta(d.handle, subs), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
@@ -405,7 +406,7 @@ private fun AboutTab(d: ChannelDetails) {
             Spacer(Modifier.height(20.dp))
             Text("More info", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            if (d.subscribers >= 0) Text(Format.subscribers(d.subscribers), style = MaterialTheme.typography.bodyMedium)
+            if (d.subscribers >= 0) Text(Format.subscribers(LocalResources.current, d.subscribers), style = MaterialTheme.typography.bodyMedium)
             Text(d.url, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { actions.share(d.name, d.url) }.padding(vertical = 4.dp))
         }
     }

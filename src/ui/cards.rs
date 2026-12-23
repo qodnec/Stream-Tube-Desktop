@@ -45,7 +45,10 @@ fn pending() -> &'static Mutex<HashSet<String>> {
 
 /// Returns (title, thumbnail) possibly replaced by DeArrow.
 pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
-    let s = store::settings_snapshot();
+    branded_with(v, &store::settings_snapshot(), cx)
+}
+
+fn branded_with(v: &VideoItem, s: &store::Settings, cx: &mut App) -> (String, String) {
     if !s.dearrow_titles && !s.dearrow_thumbnails {
         return (v.title.clone(), v.thumbnail.clone());
     }
@@ -87,7 +90,10 @@ pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
 // ───────────────────────── shared pieces ─────────────────────────
 
 pub fn meta_line(v: &VideoItem) -> String {
-    let s = store::settings_snapshot();
+    meta_line_with(v, &store::settings_snapshot())
+}
+
+fn meta_line_with(v: &VideoItem, s: &store::Settings) -> String {
     let mut parts = Vec::new();
     if !s.hide_view_counts {
         if let Some(vw) = &v.views_text {
@@ -582,12 +588,13 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
         return shorts_card(v, width.min(px(240.)), cx);
     }
     let p = pal(cx);
-    let (title, thumb) = branded(v, cx);
+    let s = store::settings_snapshot();
+    let (title, thumb) = branded_with(v, &s, cx);
     let h = width * (9. / 16.);
     let route = watch_route(v);
     let channel_route = v.channel_id.clone().map(Route::Channel);
-    let meta = meta_line(v);
-    let show_avatar = show_channel && !store::settings_snapshot().hide_channel_avatars;
+    let meta = meta_line_with(v, &s);
+    let show_avatar = show_channel && !s.hide_channel_avatars;
     div()
         .id(SharedString::from(format!("vc-{}", v.id)))
         .on_hover(prefetch_hover(&v.id))
@@ -603,7 +610,7 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
         .on_click(video_click(route, None))
         .child(hover_backdrop(cx))
         .child(thumbnail(v, thumb, width, h, px(12.), cx))
-        .when(store::settings_snapshot().hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("vh-{}", v.id)), v, cx)))
+        .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("vh-{}", v.id)), v, cx)))
         .child(
             div()
                 .flex()
@@ -666,9 +673,15 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
 }
 
 pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
+    shorts_card_from(v, width, |_| {}, cx)
+}
+
+/// A Shorts card in a list the Shorts player should follow: `before_open` hands it over.
+pub fn shorts_card_from(v: &VideoItem, width: Pixels, before_open: impl Fn(&mut App) + 'static, cx: &mut App) -> AnyElement {
     let p = pal(cx);
-    let (title, thumb) = branded(v, cx);
-    let route = if store::settings_snapshot().shorts_in_player {
+    let s = store::settings_snapshot();
+    let (title, thumb) = branded_with(v, &s, cx);
+    let route = if s.shorts_in_player {
         watch_route(v)
     } else {
         Route::Shorts(Some(v.id.clone()))
@@ -685,10 +698,16 @@ pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
         .group("card")
         .on_aux_click(middle_click_tab(route.clone()))
         .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
-        .on_click(video_click(route, None))
+        .on_click(video_click(
+            route.clone(),
+            Some(Arc::new(move |window: &mut Window, cx: &mut App| {
+                before_open(cx);
+                navigate(route.clone(), window, cx)
+            })),
+        ))
         .child(hover_backdrop(cx))
         .child(thumbnail(v, thumb, width, h, px(12.), cx))
-        .when(store::settings_snapshot().hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("sh-{}", v.id)), v, cx)))
+        .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("sh-{}", v.id)), v, cx)))
         .child(
             div()
                 .flex()
@@ -711,10 +730,11 @@ pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
 
 pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
     let p = pal(cx);
-    let (title, thumb) = branded(v, cx);
+    let s = store::settings_snapshot();
+    let (title, thumb) = branded_with(v, &s, cx);
     let route = watch_route(v);
     let channel_route = v.channel_id.clone().map(Route::Channel);
-    let meta = meta_line(v);
+    let meta = meta_line_with(v, &s);
     div()
         .id(SharedString::from(format!("vr-{}", v.id)))
         .on_hover(prefetch_hover(&v.id))
@@ -828,6 +848,10 @@ pub fn compact_row(v: &VideoItem, thumb_size: Size<Pixels>, active: bool, on_cli
                     let cid = v.channel_id.clone();
                     div()
                         .id(SharedString::from(format!("crc-{}", v.id)))
+                        // only as wide as the name: stretched across the column, a click
+                        // on the empty space after it opened the channel instead of the video
+                        .self_start()
+                        .max_w_full()
                         .text_xs()
                         .text_color(p.text2)
                         .truncate()

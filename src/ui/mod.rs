@@ -421,7 +421,7 @@ pub fn spinner(cx: &App) -> impl IntoElement {
                 .text_color(p.text2)
                 .with_animation(
                     "spin",
-                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                    Animation::new(std::time::Duration::from_millis(900)).repeat().with_max_fps(20.0),
                     |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
                 ),
         )

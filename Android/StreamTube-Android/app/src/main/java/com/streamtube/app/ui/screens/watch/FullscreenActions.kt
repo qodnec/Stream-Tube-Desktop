@@ -39,6 +39,7 @@ import com.streamtube.app.data.Rating
 import com.streamtube.app.player.PlayerState
 import com.streamtube.app.ui.LocalActions
 import com.streamtube.app.ui.LocalSettings
+import androidx.compose.ui.platform.LocalResources
 import com.streamtube.app.util.Format
 
 /** The row under the fullscreen seek bar, like YouTube's: like, dislike, comments, save, share. */
@@ -58,8 +59,8 @@ fun FullscreenActions(vm: WatchViewModel, state: PlayerState, onComments: () -> 
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         val likes = (d?.likeCount?.takeIf { it >= 0 } ?: votes?.likes)?.takeIf { it >= 0 }
-        FsButton(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp, likes?.let { Format.compact(it + if (liked) 1 else 0) } ?: "Like") { vm.toggleLike() }
-        FsButton(if (disliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown, votes?.dislikes?.takeIf { it >= 0 }?.let { Format.compact(it + if (disliked) 1 else 0) } ?: "Dislike") { vm.toggleDislike() }
+        FsButton(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp, likes?.let { Format.compact(LocalResources.current, it + if (liked) 1 else 0) } ?: "Like") { vm.toggleLike() }
+        FsButton(if (disliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown, votes?.dislikes?.takeIf { it >= 0 }?.let { Format.compact(LocalResources.current, it + if (disliked) 1 else 0) } ?: "Dislike") { vm.toggleDislike() }
         if (!settings.hideComments) {
             val label = if (live != null) "Live chat" else comments?.state?.collectAsState()?.value?.countText ?: "Comments"
             FsButton(Icons.AutoMirrored.Outlined.Comment, label, selected = commentsOpen, onClick = onComments)

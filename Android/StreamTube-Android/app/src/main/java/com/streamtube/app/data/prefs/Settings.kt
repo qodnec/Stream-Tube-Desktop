@@ -47,16 +47,6 @@ enum class SbCategory(val key: String, val label: String, val description: Strin
     }
 }
 
-val ACCENTS = listOf(
-    0xFFFF0033 to "Red",
-    0xFF3EA6FF to "Blue",
-    0xFF2BA640 to "Green",
-    0xFFFFA000 to "Amber",
-    0xFFAB47BC to "Purple",
-    0xFF00BFA5 to "Teal",
-    0xFFF0307E to "Pink",
-)
-
 @Immutable
 data class AppSettings(
     // Appearance
@@ -114,11 +104,12 @@ data class AppSettings(
     val captionScale: Float = 1f,
     val captionBackground: Boolean = true,
     val seekbarThumbnails: Boolean = true,
+    val progressWhenHidden: Boolean = true,
     val seekbarChapters: Boolean = true,
     val rotateToFullscreen: Boolean = true,
     val controlsTimeoutSec: Int = 3,
     val showTitleInPlayer: Boolean = true,
-    val miniPlayerStyle: String = "classic",
+    val miniPlayerStyle: String = "youtube",
     // Swipe controls
     val swipeBrightness: Boolean = true,
     val swipeVolume: Boolean = true,
@@ -214,6 +205,7 @@ object K {
     val captionScale = floatPreferencesKey("caption_scale")
     val captionBackground = booleanPreferencesKey("caption_background")
     val seekbarThumbnails = booleanPreferencesKey("seekbar_thumbnails")
+    val progressWhenHidden = booleanPreferencesKey("progress_when_hidden")
     val seekbarChapters = booleanPreferencesKey("seekbar_chapters")
     val rotateToFullscreen = booleanPreferencesKey("rotate_fullscreen")
     val controlsTimeoutSec = intPreferencesKey("controls_timeout")
@@ -318,6 +310,7 @@ fun Preferences.toSettings(): AppSettings {
         captionScale = this[K.captionScale] ?: d.captionScale,
         captionBackground = this[K.captionBackground] ?: d.captionBackground,
         seekbarThumbnails = this[K.seekbarThumbnails] ?: d.seekbarThumbnails,
+        progressWhenHidden = this[K.progressWhenHidden] ?: d.progressWhenHidden,
         seekbarChapters = this[K.seekbarChapters] ?: d.seekbarChapters,
         rotateToFullscreen = this[K.rotateToFullscreen] ?: d.rotateToFullscreen,
         controlsTimeoutSec = this[K.controlsTimeoutSec] ?: d.controlsTimeoutSec,

@@ -1969,7 +1969,7 @@ impl PlayerView {
                                             if let Some(i) = p.queue_pos.filter(|i| *i > 0) {
                                                 p.play_queue_index(i - 1, cx);
                                             } else {
-                                                p.seek_to(0.0);
+                                                p.seek_to_start();
                                             }
                                         })
                                     }),
@@ -2307,21 +2307,26 @@ impl PlayerView {
                 .id("c-live")
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .px_1()
+                .gap_2()
+                .px_2()
+                .py_1()
                 .rounded_md()
-                .when(behind_live, |d| d.cursor_pointer().hover(|s| s.bg(hsla(0., 0., 1., 0.15))))
-                .child(div().size_2().rounded_full().bg(if behind_live { hsla(0., 0., 0.75, 1.) } else { rgb(0xff0000).into() }))
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|s| s.bg(hsla(0., 0., 1., 0.18)))
+                .child(div().size(px(10.)).rounded_full().bg(if behind_live { hsla(0., 0., 0.75, 1.) } else { rgb(0xff0000).into() }))
                 .child(translate("LIVE").to_string())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if behind_live {
-                        this.player.update(cx, |p, cx| {
-                            let end = p.duration;
+                    // to the live edge, the newest second of the broadcast
+                    this.player.update(cx, |p, cx| {
+                        let end = p.duration;
+                        if end > 0.0 && end - p.time > 2.0 {
                             p.seek_to(end);
-                            cx.notify();
-                        });
-                    }
+                        }
+                        cx.notify();
+                    });
                 }))
                 .into_any_element()
         } else {
@@ -3038,6 +3043,11 @@ impl PlayerView {
                 let cur = pl.audio_track.clone();
                 let tracks = pl.audio_tracks();
                 panel = panel.child(header("Audio track", Menu::Main, cx));
+                panel = panel.child(row("at-default".into(), None, translate("Default").into(), None, cur.is_none()).on_click(cx.listener(|t, _, _, cx| {
+                    t.menu = None;
+                    t.player.update(cx, |p, cx| p.set_audio_track(None, cx));
+                    cx.notify();
+                })));
                 for (i, t) in tracks.into_iter().enumerate() {
                     let active = cur.as_deref() == Some(t.as_str());
                     let t2 = t.clone();
@@ -3197,7 +3207,7 @@ impl PlayerView {
                         .gap_3()
                         .px_4()
                         .h_12()
-                        .child(div().flex_none().text_xs().text_color(white()).child("A"))
+                        .child(div().flex_none().w(px(14.)).flex().items_center().justify_center().text_xs().text_color(white()).child("A"))
                         .child(
                             div()
                                 .id("cap-size-slider")
@@ -3227,7 +3237,7 @@ impl PlayerView {
                                     }),
                                 ),
                         )
-                        .child(div().flex_none().text_xl().text_color(white()).child("A"))
+                        .child(div().flex_none().w(px(14.)).flex().items_center().justify_center().text_xl().text_color(white()).child("A"))
                         .child(div().flex_none().w_16().text_right().text_sm().text_color(hsla(0., 0., 1., 0.7)).child(format!("{}%", caption_size_percent(size)))),
                 )
                 .child(align_row);
