@@ -6,6 +6,8 @@ pub mod image_cache;
 pub mod music;
 pub mod pages;
 pub mod pip;
+// fs-chapters (fork feature)
+pub(crate) mod fs_chapters;
 // scroll-mini (fork feature)
 pub mod scroll_mini;
 pub mod slot;

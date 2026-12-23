@@ -5318,8 +5318,9 @@ impl Render for AppView {
                     )
             });
         if fullscreen {
-            root = root.child(page_area.size_full());
+            root = root.child(crate::ui::fs_chapters::beside(page_area, window, cx)); // fs-chapters (fork feature)
         } else {
+            crate::ui::fs_chapters::reset(); // fs-chapters (fork feature)
             let sidebar = if is_watch || vp.width < px(NO_SIDEBAR_BELOW) {
                 // on watch pages and very narrow windows the menu is only the drawer (like YouTube)
                 None

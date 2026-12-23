@@ -2447,8 +2447,12 @@ impl PlayerView {
                         .child(div().min_w_0().max_w(px(260.)).truncate().child(c))
                         .child(icon("chevron-right").size_4().text_color(white()))
                         // opens the chapter list beside the player
-                        .on_click(|_, _, cx| {
+                        .on_click(|_, window, cx| {
                             cx.stop_propagation();
+                            // fs-chapters (fork feature): in fullscreen it slides out over there
+                            if crate::ui::fs_chapters::toggle(window, cx) {
+                                return;
+                            }
                             crate::ui::pages::watch::toggle_chapters(cx);
                         }),
                 )
