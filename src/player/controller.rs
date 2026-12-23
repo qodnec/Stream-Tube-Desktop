@@ -96,6 +96,9 @@ const CAPTION_SIDE_MARGIN: u32 = 48;
 /// How long a hidden window or background tab keeps decoding: turning video back on
 /// makes mpv fetch and buffer again, which also interrupts the sound (#427, #707).
 const STOP_VIDEO_AFTER: Duration = Duration::from_secs(60);
+/// hidden-video (fork feature): the same for a window nobody can see; shorter on macOS,
+/// where decoding for a covered window costs battery
+const STOP_HIDDEN_VIDEO_AFTER: Duration = if cfg!(target_os = "macos") { Duration::from_secs(20) } else { STOP_VIDEO_AFTER };
 
 pub struct Player {
     /// where captions sit above the bottom edge (see [`Player::set_caption_margin`])
@@ -556,7 +559,7 @@ impl Player {
         }
         let generation = self.hide_generation;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(STOP_VIDEO_AFTER).await;
+            cx.background_executor().timer(STOP_HIDDEN_VIDEO_AFTER).await;
             let _ = this.update(cx, |p, cx| {
                 if p.hide_generation == generation && !p.window_hidden {
                     p.window_hidden = true;

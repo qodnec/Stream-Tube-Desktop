@@ -1781,7 +1781,9 @@ impl AppView {
                 // minimized or in the tray, nobody sees the video: stop decoding it (audio
                 // and a picture-in-picture window go on). Only when Windows says minimized:
                 // elsewhere "not visible" can also mean covered by another window.
-                let hidden = cfg!(windows) && !vis.is_visible() && window_minimized(window);
+                // hidden-video (fork feature): macOS says "not visible" only when no part of the
+                // window can be seen (covered, minimized, another Space, locked screen)
+                let hidden = !vis.is_visible() && (cfg!(target_os = "macos") || (cfg!(windows) && window_minimized(window)));
                 for player in tab_players(cx) {
                     player.update(cx, |p, cx| p.set_window_hidden(hidden, cx));
                 }
