@@ -19,6 +19,27 @@ const WEB: &str = "web:";
 const LOCAL: &str = "local:";
 /// home-more (fork feature): failed next pages in a row before the feed stops asking.
 const MAX_FAILURES: u32 = 5;
+/// home-more (fork feature): account pages in a row with nothing new before the feed
+/// goes on with `LOCAL`.
+const MAX_REPEATS: u32 = 3;
+
+/// home-more (fork feature): `recommend::more` starts from the history, so not while
+/// incognito or with the history turned off.
+fn may_use_history() -> bool {
+    !crate::incognito::active() && store::settings_snapshot().history_enabled
+}
+
+/// home-more (fork feature): what loads after a page of the main feed. YouTube's
+/// recommendations for an account end after a while; `recommend::more` goes on from there.
+/// `more_here`: see `may_use_history`.
+fn next_page(asked: Option<&str>, next: Option<String>, repeats: u32, more_here: bool) -> Option<String> {
+    let personal = |t: &str| t.starts_with(ACCOUNT) || t.starts_with(WEB);
+    let from_account = asked.is_none_or(personal);
+    if more_here && from_account && (next.is_none() || repeats >= MAX_REPEATS) {
+        return Some(LOCAL.into());
+    }
+    next
+}
 
 /// Videos at the top of the last home load. A refresh moves them down so it
 /// actually shows something new (YouTube returns much the same first page).
@@ -183,6 +204,8 @@ pub struct HomePage {
     loading_more: bool,
     /// home-more (fork feature): next pages that failed in a row
     failures: u32,
+    /// home-more (fork feature): next pages in a row that held nothing new
+    repeats: u32,
     scroll: ListState,
     chip_scroll: ScrollHandle,
     rows: Arc<Vec<FeedRow>>,
@@ -283,6 +306,7 @@ impl HomePage {
             continuation: None,
             loading_more: false,
             failures: 0,
+            repeats: 0,
             scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             chip_scroll: ScrollHandle::new(),
             rows: Arc::default(),
@@ -304,6 +328,7 @@ impl HomePage {
         self.continuation = None;
         self.loading_more = false;
         self.failures = 0;
+        self.repeats = 0;
         self.scroll.reset(0);
         self.rows = Arc::default();
         self.serial += 1;
@@ -329,7 +354,10 @@ impl HomePage {
                     // the account's home feed exactly as youtube.com builds it
                     for _ in 0..2 {
                         match crate::api::web::home() {
-                            Ok(p) if !p.items.is_empty() => return Ok((freshen(p.items), p.continuation.map(|c| format!("{WEB}{c}")))),
+                            Ok(p) if !p.items.is_empty() => {
+                                let next = p.continuation.map(|c| format!("{WEB}{c}"));
+                                return Ok((freshen(p.items), next_page(None, next, 0, may_use_history())));
+                            }
                             _ => std::thread::sleep(std::time::Duration::from_millis(400)),
                         }
                     }
@@ -345,7 +373,8 @@ impl HomePage {
                         if !p.items.is_empty() {
                             // shown as soon as the first page is in; the next page loads
                             // when scrolling, instead of making the start wait for it
-                            return Ok((freshen(p.items), p.continuation.map(|c| format!("{ACCOUNT}{c}"))));
+                            let next = p.continuation.map(|c| format!("{ACCOUNT}{c}"));
+                            return Ok((freshen(p.items), next_page(None, next, 0, may_use_history())));
                         }
                     }
                 }
@@ -473,6 +502,7 @@ impl HomePage {
             return;
         };
         let serial = self.serial;
+        let asked = tok.clone();
         // home-more (fork feature)
         let shown: Vec<VideoItem> = if tok == LOCAL {
             self.items.ready().into_iter().flat_map(|items| items.iter()).filter_map(|i| i.as_video().cloned()).collect()
@@ -530,15 +560,17 @@ impl HomePage {
                 }
                 this.failures = 0;
                 this.loading_more = false;
-                if let Ok(p) = res {
+                let next = if let Ok(p) = res {
                     if let Some(items) = this.items.ready_mut() {
                         let more = unique(p.items, items);
+                        this.repeats = if more.is_empty() { this.repeats + 1 } else { 0 };
                         Arc::make_mut(items).extend(more);
                     }
-                    this.continuation = p.continuation;
+                    p.continuation
                 } else {
-                    this.continuation = None;
-                }
+                    None
+                };
+                this.continuation = next_page(Some(&asked), next, this.repeats, may_use_history());
                 cx.notify();
             });
         })
@@ -681,7 +713,7 @@ impl Render for HomePage {
 
 #[cfg(test)]
 mod tests {
-    use super::{item_key, unique};
+    use super::{item_key, next_page, unique, ACCOUNT, LOCAL, MAX_REPEATS, MUSIC, WEB};
     use crate::api::types::{Item, VideoItem};
 
     fn video(id: &str) -> Item {
@@ -690,6 +722,25 @@ mod tests {
 
     fn ids(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| item_key(i).1).collect()
+    }
+
+    #[test]
+    fn the_account_feed_goes_on_when_youtube_runs_out() {
+        for source in [ACCOUNT, WEB] {
+            let asked = format!("{source}one");
+            let next = Some(format!("{source}two"));
+            // YouTube's own pages come first, for as long as they bring something new
+            assert_eq!(next_page(Some(&asked), next.clone(), 0, true), next);
+            assert_eq!(next_page(Some(&asked), next.clone(), MAX_REPEATS, true).as_deref(), Some(LOCAL));
+            assert_eq!(next_page(Some(&asked), None, 0, true).as_deref(), Some(LOCAL));
+            // incognito never goes on from the history
+            assert_eq!(next_page(Some(&asked), None, 0, false), None);
+        }
+        assert_eq!(next_page(None, None, 0, true).as_deref(), Some(LOCAL));
+        // the other feeds end where they end, and so does the local one when it is dry
+        for asked in [LOCAL.to_string(), format!("{MUSIC}x"), "explore".into()] {
+            assert_eq!(next_page(Some(&asked), None, 0, true), None);
+        }
     }
 
     #[test]
