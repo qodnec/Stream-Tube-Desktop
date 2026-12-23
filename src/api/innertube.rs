@@ -195,7 +195,7 @@ pub(crate) fn parse_tile(t: &Value) -> Option<VideoItem> {
                 .pointer("/text/accessibility/accessibilityData/label")
                 .and_then(Value::as_str)
                 .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-                .map(str::to_string)
+                .map(|label| count_label(&tx, label)) // short-counts (fork feature)
                 .unwrap_or(tx);
             if channel_id.is_none() {
                 channel_id = find(r, "browseEndpoint").and_then(|b| b.get("browseId")).and_then(Value::as_str).map(str::to_string);
@@ -384,6 +384,22 @@ fn is_count_text(low: &str) -> bool {
     low.starts_with(|c: char| c.is_ascii_digit()) && WORDS.iter().any(|w| low.contains(w))
 }
 
+/// short-counts (fork feature): the text to show for a count that comes with a screen
+/// reader label ("400 thousand views"). The short form stays when it already says what
+/// it counts ("400K views"); a bare number takes the label's words, and an English label
+/// is shortened the way YouTube writes it.
+fn count_label(short: &str, label: &str) -> String {
+    let low = short.to_lowercase();
+    if low.contains("view") || low.contains("watching") || low.contains("waiting") || is_count_text(&low) {
+        return short.to_string();
+    }
+    let low = label.to_lowercase();
+    if !(low.contains("view") || low.contains("watching") || low.contains("waiting")) {
+        return label.to_string();
+    }
+    label.replacen(" thousand", "K", 1).replacen(" million", "M", 1).replacen(" billion", "B", 1)
+}
+
 fn parse_lockup(l: &Value) -> Option<Item> {
     if is_ad(l) {
         return None;
@@ -431,7 +447,8 @@ fn parse_lockup(l: &Value) -> Option<Item> {
                 && (date.get("accessibilityLabel").is_some()
                     || parse_relative_time(&date_text).is_some())
             {
-                let mut label = opt_text(count.get("accessibilityLabel")).unwrap_or(count_text);
+                // short-counts (fork feature)
+                let mut label = opt_text(count.get("accessibilityLabel")).map(|l| count_label(&count_text, &l)).unwrap_or(count_text);
                 one_line(&mut label);
                 views = Some(label);
                 published = Some(date_text);
@@ -1847,6 +1864,53 @@ mod tests {
             "contentId": id, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
             "metadata": { "lockupMetadataViewModel": { "title": { "content": title } } }
         }})
+    }
+
+    /// short-counts (fork feature)
+    #[test]
+    fn view_counts_stay_short() {
+        for (short, label, shown) in [
+            ("400K views", "400 thousand views", "400K views"),
+            ("400K", "400 thousand views", "400K views"),
+            ("1.2M", "1.2 million views", "1.2M views"),
+            ("3B", "3 billion views", "3B views"),
+            ("2K", "2 thousand watching", "2K watching"),
+            // a bare number in another language still takes the label's words
+            ("830", "830 görüntüleme", "830 görüntüleme"),
+            ("1 sa. önce", "1 saat önce", "1 saat önce"),
+            ("3w ago", "3 weeks ago", "3 weeks ago"),
+        ] {
+            assert_eq!(super::count_label(short, label), shown);
+        }
+        // a channel page card
+        let mut card = lockup("video", "Title");
+        card["lockupViewModel"]["metadata"]["lockupMetadataViewModel"]["metadata"] = json!({
+            "contentMetadataViewModel": { "metadataRows": [{ "metadataParts": [
+                { "text": { "content": "400K views" }, "accessibilityLabel": "400 thousand views" },
+                { "text": { "content": "2 days ago" }, "accessibilityLabel": "2 days ago" }
+            ] }] }
+        });
+        assert_eq!(collect_items(&card).items[0].as_video().unwrap().views_text.as_deref(), Some("400K views"));
+        // a Home tile
+        let item = |short: &str, label: &str| json!({ "lineItemRenderer": { "text": { "simpleText": short, "accessibility": { "accessibilityData": { "label": label } } } } });
+        let tile = json!({
+            "contentId": "video", "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "Title" }, "lines": [
+                { "lineRenderer": { "items": [{ "lineItemRenderer": { "text": { "simpleText": "Channel" } } }] } },
+                { "lineRenderer": { "items": [item("400K views", "400 thousand views"), item("2 days ago", "2 days ago")] } }
+            ] } }
+        });
+        let v = super::parse_tile(&tile).unwrap();
+        assert_eq!((v.views_text.as_deref(), v.published_text.as_deref(), v.channel_name.as_str()), (Some("400K views"), Some("2 days ago"), "Channel"));
+    }
+
+    #[test]
+    #[ignore = "network"]
+    fn live_channel_view_counts_are_short() {
+        let c = super::channel("UCsBjURrPoezykLs9EqgamOA", Some(crate::feed::VIDEOS_TAB)).unwrap();
+        let views: Vec<_> = c.page.items.iter().filter_map(|i| i.as_video()?.views_text.clone()).collect();
+        println!("{:?}", &views[..views.len().min(8)]);
+        assert!(!views.is_empty() && views.iter().all(|v| !v.contains("thousand") && !v.contains("million")));
     }
 
     #[test]
