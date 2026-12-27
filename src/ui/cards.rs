@@ -171,11 +171,11 @@ pub fn thumbnail(v: &VideoItem, url: String, w: Pixels, h: Pixels, radius: Pixel
         // the card and shows top-aligned with the bottom cut off
         // overflow_hidden clips to a rectangle, so the image rounds its own corners
         .child({
-            let image = img(SharedString::from(url.clone())).size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover);
+            let image = img(SharedString::from(url.clone())).lazy().size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover);
             // a DeArrow frame the thumbnail service can't give falls back to YouTube's (#585)
             if url != v.thumbnail && !v.thumbnail.is_empty() {
                 let original = SharedString::from(v.thumbnail.clone());
-                image.with_fallback(move || img(original.clone()).size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover).into_any_element())
+                image.with_fallback(move || img(original.clone()).lazy().size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover).into_any_element())
             } else {
                 image
             }
@@ -548,12 +548,12 @@ fn video_click(
     }
 }
 
-fn video_title(id: impl Into<ElementId>, title: String) -> Stateful<Div> {
+fn video_title(id: impl Into<ElementId>, title: String, max_lines: usize) -> Stateful<Div> {
     let title = SharedString::from(title);
     let full_title = title.clone();
     div()
         .id("video-title")
-        .text_ellipsis().line_clamp(2)
+        .text_ellipsis().line_clamp(max_lines)
         .tooltip(move |window, cx| Tooltip::new(full_title.clone()).max_w(px(420.)).build(window, cx))
         .child(gpui_kit::base::SelectableText::new(id, title))
 }
@@ -638,7 +638,7 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                         .min_w_0()
                         .gap_1()
                         .child(
-                            video_title(SharedString::from(format!("vct-{}", v.id)), title)
+                            video_title(SharedString::from(format!("vct-{}", v.id)), title, 3)
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text),
@@ -673,11 +673,20 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
 }
 
 pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
-    shorts_card_from(v, width, |_| {}, cx)
+    shorts_card_inner(v, width, MenuExtra::default(), |_| {}, cx)
 }
 
 /// A Shorts card in a list the Shorts player should follow: `before_open` hands it over.
 pub fn shorts_card_from(v: &VideoItem, width: Pixels, before_open: impl Fn(&mut App) + 'static, cx: &mut App) -> AnyElement {
+    shorts_card_inner(v, width, MenuExtra::default(), before_open, cx)
+}
+
+/// A Shorts card; `extra` items go into its menu.
+pub fn shorts_card_with(v: &VideoItem, width: Pixels, extra: impl Into<MenuExtra>, cx: &mut App) -> AnyElement {
+    shorts_card_inner(v, width, extra.into(), |_| {}, cx)
+}
+
+fn shorts_card_inner(v: &VideoItem, width: Pixels, extra: MenuExtra, before_open: impl Fn(&mut App) + 'static, cx: &mut App) -> AnyElement {
     let p = pal(cx);
     let s = store::settings_snapshot();
     let (title, thumb) = branded_with(v, &s, cx);
@@ -697,7 +706,7 @@ pub fn shorts_card_from(v: &VideoItem, width: Pixels, before_open: impl Fn(&mut 
         .cursor_pointer()
         .group("card")
         .on_aux_click(middle_click_tab(route.clone()))
-        .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
+        .on_mouse_down(MouseButton::Right, right_click_menu(v, extra.clone()))
         .on_click(video_click(
             route.clone(),
             Some(Arc::new(move |window: &mut Window, cx: &mut App| {
@@ -718,10 +727,10 @@ pub fn shorts_card_from(v: &VideoItem, width: Pixels, before_open: impl Fn(&mut 
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(video_title(SharedString::from(format!("sct-{}", v.id)), title).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text))
+                        .child(video_title(SharedString::from(format!("sct-{}", v.id)), title, 2).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text))
                         .when_some(v.views_text.clone(), |d, vt| d.child(div().text_xs().text_color(p.text2).child(vt))),
                 )
-                .child(more_button(SharedString::from(format!("sm-{}", v.id)), v, cx)),
+                .child(more_button_with(SharedString::from(format!("sm-{}", v.id)), v, extra, cx)),
         )
         .into_any_element()
 }
@@ -760,7 +769,7 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
                     div()
                         .flex()
                         .gap_2()
-                        .child(video_title(SharedString::from(format!("vrt-{}", v.id)), title).flex_1().text_lg().text_color(p.text))
+                        .child(video_title(SharedString::from(format!("vrt-{}", v.id)), title, 2).flex_1().text_lg().text_color(p.text))
                         .child(more_button(SharedString::from(format!("vrm-{}", v.id)), v, cx)),
                 )
                 .child(div().text_xs().text_color(p.text2).child(meta))
@@ -842,7 +851,7 @@ pub fn compact_row(v: &VideoItem, thumb_size: Size<Pixels>, active: bool, on_cli
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(video_title(SharedString::from(format!("crt-{}", v.id)), title).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text))
+                .child(video_title(SharedString::from(format!("crt-{}", v.id)), title, 2).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text))
                 .child({
                     // the channel name opens the channel, like on youtube.com; the rest of the row opens the video
                     let cid = v.channel_id.clone();
@@ -1180,7 +1189,7 @@ pub fn playlist_thumb(thumb: Option<String>, count: Option<String>, w: Pixels, h
                 .rounded(radius)
                 .overflow_hidden()
                 .bg(p.surface)
-                .when_some(thumb, |d, t| d.child(img(SharedString::from(t)).size_full().rounded(radius).object_fit(ObjectFit::Cover)))
+                .when_some(thumb, |d, t| d.child(img(SharedString::from(t)).lazy().size_full().rounded(radius).object_fit(ObjectFit::Cover)))
                 .child(
                     div()
                         .absolute()

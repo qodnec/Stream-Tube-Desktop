@@ -243,7 +243,7 @@ internal object J {
         return null
     }
 
-    private val EXACT_ABBREVIATIONS = setOf("a", "s", "d", "j")
+    private val EXACT_ABBREVIATIONS = setOf("a", "s", "d", "j", "г", "д", "л", "ч")
 
     private val COUNT_HINTS = listOf(
         "view", "vue", "aufruf", "visualiz", "vista", "weergave", "watching", "spectat",
@@ -253,15 +253,15 @@ internal object J {
 
     private val TIME_UNITS: List<Pair<List<String>, AgeUnit>> = listOf(
         listOf("minggu") to AgeUnit.WEEK,
-        listOf("hari", "ngày", "gün", "päiv", "nap", "døgn", "zi", "ден", "дн", "dzie", "ημέρ", "يوم", "أيام", "दिन", "วัน", "日", "天", "일") to AgeUnit.DAY,
-        listOf("jam", "giờ", "saat", "tunt", "tim", "hod", "ór", "час", "годин", "ώρ", "ساع", "घंट", "ชั", "時間", "小时", "小時", "시간") to AgeUnit.HOUR,
+        listOf("hari", "ngày", "gün", "päiv", "nap", "døgn", "zi", "ден", "дн", "д", "dzie", "ημέρ", "يوم", "أيام", "दिन", "วัน", "日", "天", "일") to AgeUnit.DAY,
+        listOf("jam", "giờ", "saat", "tunt", "tim", "hod", "ór", "час", "ч", "годин", "ώρ", "ساع", "घंट", "ชั", "時間", "小时", "小時", "시간") to AgeUnit.HOUR,
         listOf("mo", "mois", "mes", "mês", "monat", "maand", "mies", "mån", "kuuk", "bulan", "tháng", "hónap", "lun", "měs", "месяц", "мес", "міс", "μήν", "شهر", "أشهر", "महीन", "माह", "เดือน", "か月", "ヶ月", "カ月", "个月", "個月", "개월") to AgeUnit.MONTH,
         listOf("min", "menit", "dak", "perc", "phút", "мин", "хвил", "λεπτ", "دق", "मिनट", "นาที", "分", "분") to AgeUnit.MINUTE,
-        listOf("sem", "settiman", "woche", "week", "wk", "w", "tydz", "tyg", "veck", "uge", "uke", "viik", "hafta", "tuần", "hét", "týd", "săpt", "недел", "тиж", "εβδ", "أسبوع", "أسابيع", "सप्ताह", "हफ", "สัปดา", "週", "周", "주") to AgeUnit.WEEK,
+        listOf("sem", "settiman", "woche", "week", "wk", "w", "tydz", "tyg", "veck", "uge", "uke", "viik", "hafta", "tuần", "hét", "týd", "săpt", "недел", "нед", "тиж", "εβδ", "أسبوع", "أسابيع", "सप्ताह", "हफ", "สัปดา", "週", "周", "주") to AgeUnit.WEEK,
         listOf("sec", "seg", "sek", "seconde", "secondo", "detik", "san", "giây", "másod", "сек", "δευτ", "ثان", "ثوان", "सेकंड", "วินาที", "秒", "초", "s") to AgeUnit.SECOND,
         listOf("hour", "hr", "h", "heure", "stund", "ora", "ore", "uur", "godz") to AgeUnit.HOUR,
         // Year stems precede day stems.
-        listOf("year", "yr", "y", "an", "añ", "jahr", "jaar", "jaren", "ann", "rok", "lat", "år", "vuo", "év", "yıl", "tahun", "năm", "let", "год", "лет", "рік", "рок", "έτ", "سن", "वर", "साल", "ปี", "年", "년", "a") to AgeUnit.YEAR,
+        listOf("year", "yr", "y", "an", "añ", "jahr", "jaar", "jaren", "ann", "rok", "lat", "år", "vuo", "év", "yıl", "tahun", "năm", "let", "год", "г", "лет", "л", "рік", "рок", "έτ", "سن", "वर", "साल", "ปี", "年", "년", "a") to AgeUnit.YEAR,
         listOf("day", "día", "dia", "den", "dny", "dní", "dan", "d", "jour", "j", "tag", "giorn", "dag", "dzie") to AgeUnit.DAY,
     )
 }

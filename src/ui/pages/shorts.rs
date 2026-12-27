@@ -723,7 +723,10 @@ impl ShortsPage {
                                         .on_click(cx.listener(move |this, _, window, cx| this.compose_comment(Some(id.clone()), params.clone(), window, cx))),
                                 )
                             })
-                            .when(c.hearted, |d| d.child(icon("heart").size_4().text_color(rgb(0xff0033))))
+                            .when(c.hearted, |d| {
+                                let creator = self.list.iter().find(|v| v.id == self.comments_for).map(|v| (v.channel_avatar.clone(), v.channel_name.clone()));
+                                d.child(creator_heart(creator, cx))
+                            })
                             .children(toggle),
                     )
                     .children(self.comment_editor(Some(&c.id), cx)),

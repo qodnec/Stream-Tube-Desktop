@@ -42,7 +42,7 @@ import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material3.CircularProgressIndicator
+import com.streamtube.app.ui.components.Spinner
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -85,6 +85,7 @@ import com.streamtube.app.data.model.ChannelDetails
 import com.streamtube.app.data.model.ChannelTab
 import com.streamtube.app.data.model.ContentItem
 import com.streamtube.app.data.model.VideoItem
+import com.streamtube.app.ui.FocusSurface
 import com.streamtube.app.ui.LocalActions
 import com.streamtube.app.ui.LocalContainer
 import com.streamtube.app.ui.LocalSettings
@@ -337,7 +338,7 @@ private fun SubscribeButtonWide(subscribed: Boolean, onClick: () -> Unit) {
     val extra = StreamTubeTheme.extra
     val bg by androidx.compose.animation.animateColorAsState(if (subscribed) extra.chip else extra.subscribe, label = "bg")
     val fg by androidx.compose.animation.animateColorAsState(if (subscribed) MaterialTheme.colorScheme.onSurface else extra.onSubscribe, label = "fg")
-    androidx.compose.material3.Surface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = bg, contentColor = fg, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+    FocusSurface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = bg, contentColor = fg, modifier = Modifier.fillMaxWidth().height(40.dp)) {
         Box(contentAlignment = Alignment.Center) {
             androidx.compose.animation.AnimatedContent(subscribed, label = "sub") { s ->
                 Text(if (s) "Subscribed" else "Subscribe", style = MaterialTheme.typography.labelLarge)
@@ -386,7 +387,7 @@ private fun TabContent(vm: ChannelViewModel, tab: ChannelTab, d: ChannelDetails)
                     }
                 }
                 if (state.loadingMore) item(span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
+                    Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { Spinner(Modifier.size(28.dp)) }
                 }
                 if (state.moreError != null) item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(state.moreError!!, onRetry = { pager.retryMore() }) }
             }

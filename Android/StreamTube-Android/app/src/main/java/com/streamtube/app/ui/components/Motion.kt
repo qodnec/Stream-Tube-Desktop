@@ -8,6 +8,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,6 +26,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.streamtube.app.ui.focusRing
 import kotlinx.coroutines.launch
 
 /**
@@ -88,6 +90,7 @@ fun Modifier.pressable(
                 }
             } else Modifier
         )
+        .focusRing(RoundedCornerShape(corner))
         .combinedClickable(
             interactionSource = source,
             indication = null,

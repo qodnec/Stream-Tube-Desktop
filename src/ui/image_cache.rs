@@ -269,6 +269,10 @@ fn size_of(img: &Arc<RenderImage>) -> usize {
 }
 
 impl ImageCache for LruImageCache {
+    fn peek(&self, resource: &Resource) -> Option<LoadResult> {
+        self.items.get(&key(resource))?.item.get()
+    }
+
     fn load(&mut self, resource: &Resource, window: &mut Window, cx: &mut App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         self.tick += 1;
         let (g, t, now) = (self.gen_, self.tick, std::time::Instant::now());

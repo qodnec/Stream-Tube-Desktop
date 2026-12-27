@@ -46,6 +46,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeStreamLinkHandlerFactory
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /** Search filters offered in the search screen. */
@@ -78,8 +79,13 @@ class YouTubeRepository {
     private val channelAvatarCache = ConcurrentHashMap<String, String>()
 
     fun setLocale(language: String, country: String) {
-        val loc = if (language.isBlank()) Localization.DEFAULT else Localization.fromLocalizationCode(language).orElse(Localization.DEFAULT)
-        NewPipe.setupLocalization(loc, if (country.isBlank()) ContentCountry.DEFAULT else ContentCountry(country))
+        // With no explicit content language, follow the device like InnerTube does. Falling back to
+        // Localization.DEFAULT (English) made NewPipe's titles differ from InnerTube's in the same feed.
+        val device = Locale.getDefault()
+        val deviceLocalization = Localization.fromLocale(device).takeIf { it.languageCode != "und" } ?: Localization.DEFAULT
+        val loc = if (language.isBlank()) deviceLocalization
+        else Localization.fromLocalizationCode(language).orElse(deviceLocalization)
+        NewPipe.setupLocalization(loc, ContentCountry(country.ifBlank { device.country.ifBlank { "US" } }))
     }
 
     suspend fun search(query: String, filter: SearchFilter): PagedResult<ContentItem> = io {

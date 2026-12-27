@@ -11,6 +11,9 @@ import com.streamtube.app.data.prefs.decodeSbActions
 import com.streamtube.app.data.prefs.encodeSbActions
 import com.streamtube.app.download.DownloadRepository
 import com.streamtube.app.player.PlayerState
+import androidx.media3.common.text.Cue
+import com.streamtube.app.ui.screens.watch.alignCaptionCue
+import com.streamtube.app.ui.screens.watch.normalizeCaptionAlign
 import com.streamtube.app.ui.components.parseTimestamp
 import com.streamtube.app.ui.screens.library.dayLabel
 import com.streamtube.app.ui.youTubeReason
@@ -67,6 +70,47 @@ class LogicTest {
         assertEquals(listOf("a", "b", "c", "d"), last.queue.map { it.id })
         assertEquals(2, last.queueIndex)
         assertEquals("e", s.withQueued(v("e"), next = false).queue.last().id)
+    }
+
+    @Test fun recommendedVideoKeepsTheCurrentOneForPrevious() {
+        fun v(id: String) = VideoItem(id, id)
+        val a = PlayerState(current = v("a"), queue = listOf(v("a")), queueIndex = 0)
+        val b = a.withRecommended(v("b"))
+        assertEquals(listOf("a", "b"), b.queue.map { it.id })
+        assertEquals(1, b.queueIndex)
+        assertTrue(b.hasPrevious)
+        // a second pick keeps the whole way back, and nothing is queued after it: autoplay decides what follows
+        val c = b.copy(current = v("b")).withRecommended(v("c"))
+        assertEquals(listOf("a", "b", "c"), c.queue.map { it.id })
+        assertEquals(c.queue.lastIndex, c.queueIndex)
+        // picking an earlier video again moves it instead of repeating it
+        assertEquals(listOf("b", "c", "a"), c.copy(current = v("c")).withRecommended(v("a")).queue.map { it.id })
+        assertEquals(listOf("a", "b"), PlayerState(current = v("a")).withRecommended(v("b")).queue.map { it.id })
+    }
+
+    @Test fun theIconFollowsThePickedAccent() {
+        assertEquals(AppIcon.Pink, AppIcon.of(null))
+        AppIcon.entries.forEach { assertEquals(it, AppIcon.of(it.accent)) }
+        assertEquals(AppIcon.Blue, AppIcon.of(0xFF3090F0))
+    }
+
+    @Test fun captionAlignmentMovesTextCuesToTheChosenSide() {
+        val cue = Cue.Builder().setText("Hello").setPosition(0f).setPositionAnchor(Cue.ANCHOR_TYPE_START).setSize(1f).build()
+        val left = alignCaptionCue(cue, "left")
+        assertEquals(android.text.Layout.Alignment.ALIGN_NORMAL, left.textAlignment)
+        assertEquals(Cue.ANCHOR_TYPE_START, left.positionAnchor)
+        assertEquals(0.05f, left.position, 0.0001f)
+        assertEquals(Cue.DIMEN_UNSET, left.size, 0.0001f)
+        val center = alignCaptionCue(cue, "center")
+        assertEquals(android.text.Layout.Alignment.ALIGN_CENTER, center.textAlignment)
+        assertEquals(Cue.ANCHOR_TYPE_MIDDLE, center.positionAnchor)
+        assertEquals(0.5f, center.position, 0.0001f)
+        val right = alignCaptionCue(cue, "right")
+        assertEquals(android.text.Layout.Alignment.ALIGN_OPPOSITE, right.textAlignment)
+        assertEquals(Cue.ANCHOR_TYPE_END, right.positionAnchor)
+        assertEquals(0.95f, right.position, 0.0001f)
+        assertEquals("center", normalizeCaptionAlign("top"))
+        assertEquals("right", normalizeCaptionAlign("right"))
     }
 
     @Test fun downloadNamesFitTheFileSystem() {
@@ -153,5 +197,15 @@ class LogicTest {
             {"service_id":0,"url":"https://www.youtube.com/channel/$id1","name":"A"},
             {"service_id":1,"url":"https://soundcloud.com/someone","name":"B"}]}"""
         assertEquals(listOf(id1), SubscriptionFormats.parse(text, SubscriptionFormats.detect(text)!!).map { it.channelId })
+    }
+
+    @Test fun filmstripMovesTimeWithTheFinger() {
+        val board = com.streamtube.app.data.model.StoryboardSet(listOf("u"), 160, 90, 60, 2_000, 5, 5)
+        val scale = com.streamtube.app.ui.screens.watch.FilmScale(board, 120_000)
+        assertEquals(12_000L, scale.moved(10_000, -100f, 100f, 120_000))
+        assertEquals(9_000L, scale.moved(10_000, 50f, 100f, 120_000))
+        assertEquals(0L, scale.moved(1_000, 500f, 100f, 120_000))
+        assertEquals(120_000L, scale.moved(119_000, -500f, 100f, 120_000))
+        assertEquals(1_000L, com.streamtube.app.ui.screens.watch.FilmScale(null, 20_000).frameMs)
     }
 }

@@ -83,6 +83,7 @@ import com.streamtube.app.player.PlayerEvent
 import com.streamtube.app.ui.components.DownloadDialog
 import com.streamtube.app.ui.components.SaveToPlaylistSheet
 import com.streamtube.app.ui.components.VideoMenuSheet
+import com.streamtube.app.ui.focusRing
 import com.streamtube.app.ui.icons.AppIcons
 import com.streamtube.app.ui.screens.channel.ChannelScreen
 import com.streamtube.app.ui.screens.downloads.DownloadsScreen
@@ -201,10 +202,21 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
                             is ResolvedLink.Video -> playVideo(VideoItem(r.id, ""), startMs = r.startSec * 1000)
                             is ResolvedLink.Channel -> openChannel(r.url)
                             is ResolvedLink.Playlist -> openPlaylist(r.url)
-                            null -> openUrl(url)
+                            null -> openInBrowser(url)
                         }
                     }
                     return true
+                }
+                /**
+                 * For YouTube links the app has no page for. A plain VIEW intent could come straight back
+                 * here, over and over, when this app is the one that opens YouTube links.
+                 */
+                private fun openInBrowser(url: String) {
+                    val uri = android.net.Uri.parse(url.trim())
+                    if (uri.scheme?.lowercase() !in setOf("http", "https")) return openSearch(url)
+                    val browser = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
+                        .setData(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(browser) }.onFailure { toast("Couldn't open this link") }
                 }
                 private fun collapsePlayer() {
                     if (sheet.progress.value > 0.5f && manager.state.value.current != null) scope.launch { sheet.collapse() }
@@ -253,7 +265,7 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
         CompositionLocalProvider(LocalContainer provides container, LocalSettings provides settings, LocalActions provides actions, LocalTabReselect provides reselect) {
             if (hooks.isInPictureInPicture && hasPlayer) {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    VideoSurface(manager.player, Modifier.fillMaxSize(), captionScale = settings.captionScale * 0.8f, captionBackground = settings.captionBackground)
+                    VideoSurface(manager.player, Modifier.fillMaxSize(), captionScale = settings.captionScale * 0.8f, captionBackground = settings.captionBackground, captionAlign = settings.captionAlign)
                 }
                 return@CompositionLocalProvider
             }
@@ -505,7 +517,7 @@ private fun BottomItem(tab: Tab, selected: Boolean, showLabel: Boolean, modifier
         first = false
     }
     Column(
-        modifier.fillMaxSize().clickable(interactionSource = source, indication = androidx.compose.material3.ripple(bounded = false, radius = 32.dp), onClick = onClick),
+        modifier.fillMaxSize().focusRing().clickable(interactionSource = source, indication = androidx.compose.material3.ripple(bounded = false, radius = 32.dp), onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
     ) {

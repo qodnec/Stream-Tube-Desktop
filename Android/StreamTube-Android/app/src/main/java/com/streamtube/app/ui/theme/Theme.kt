@@ -4,10 +4,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material3.RippleDefaults
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -29,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.streamtube.app.data.prefs.AppSettings
+import com.streamtube.app.ui.rememberFocusRingIndication
 
 /** Colors outside Material's scheme that the YouTube-style UI needs. */
 @Immutable
@@ -156,6 +162,18 @@ fun isAppDark(settings: AppSettings): Boolean = when (settings.theme) {
 private val NavBarLightScrim = 0xe6FFFFFF.toInt()
 private val NavBarDarkScrim = 0x801B1B1B.toInt()
 
+// Material's focused state layer is only 10% opaque: too faint to follow with a D-pad,
+// especially on the light theme (#547). Stock Material controls only get this stronger layer,
+// because they draw their own ripple; the app's clickables also draw a focus ring.
+private val TvRippleConfiguration = RippleConfiguration(
+    rippleAlpha = RippleAlpha(
+        draggedAlpha = RippleDefaults.RippleAlpha.draggedAlpha,
+        focusedAlpha = 0.3f,
+        hoveredAlpha = RippleDefaults.RippleAlpha.hoveredAlpha,
+        pressedAlpha = RippleDefaults.RippleAlpha.pressedAlpha,
+    ),
+)
+
 @Composable
 @Suppress("DEPRECATION")
 fun StreamTubeTheme(settings: AppSettings, content: @Composable () -> Unit) {
@@ -241,9 +259,14 @@ private fun AppColors(settings: AppSettings, dark: Boolean, content: @Composable
     )
     CompositionLocalProvider(LocalExtraColors provides extra) {
         MaterialTheme(colorScheme = scheme, typography = AppTypography, shapes = AppShapes) {
-            // Screens draw straight onto the window background, so give plain text the
+            // Screens draw straight onto the window background, so plain text also needs the
             // theme's on-surface colour instead of Compose's black default.
-            CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides scheme.onSurface, content = content)
+            CompositionLocalProvider(
+                LocalIndication provides rememberFocusRingIndication(),
+                LocalRippleConfiguration provides TvRippleConfiguration,
+                androidx.compose.material3.LocalContentColor provides scheme.onSurface,
+                content = content,
+            )
         }
     }
 }

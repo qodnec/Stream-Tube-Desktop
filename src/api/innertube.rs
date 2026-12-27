@@ -469,7 +469,12 @@ fn parse_lockup(l: &Value) -> Option<Item> {
                     channel_id = Some(b.to_string());
                 } else if low.contains("view") || low.contains("watching") || low.contains("waiting") || is_count_text(&low) {
                     views = Some(tx);
-                } else if low.contains("ago") || low.contains("streamed") || low.contains("premiere") || low.contains("scheduled") {
+                } else if low.contains("ago")
+                    || low.contains("streamed")
+                    || low.contains("premiere")
+                    || low.contains("scheduled")
+                    || parse_relative_time(&tx).is_some()
+                {
                     published = Some(tx);
                 } else {
                     others.push(tx);
@@ -1919,6 +1924,7 @@ mod tests {
             ("975 ألف مشاهدة", "قبل يومين"),
             ("975K views", "2 days ago"),
             ("조회수 97만회", "2일 전"),
+            ("129 тыс. просмотров", "1 г. назад"),
         ] {
             let mut card = lockup("video", "Title");
             card["lockupViewModel"]["metadata"]["lockupMetadataViewModel"]["metadata"] = json!({
