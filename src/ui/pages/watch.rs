@@ -2218,7 +2218,6 @@ impl Render for WatchPage {
         let ui = *cx.global::<UiState>();
         let settings = store::settings_snapshot();
         let theater = settings.theater_mode;
-        crate::ui::scroll_mini::register_page(&self.scroll, cx.entity().downgrade()); // scroll-mini (fork feature)
         // infinite scroll: comments, then related
         let offset: f32 = self.scroll.offset().y.into();
         let scrolled_since_load = self.last_auto_load_offset.is_none_or(|y| (offset - y).abs() > 80.0);
